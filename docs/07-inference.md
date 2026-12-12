@@ -1,89 +1,113 @@
-# 07 推理与部署:量化、KV-cache、流式 detok、SSE 服务器
+# 07 Inference & Deployment: Quantization, KV-cache, Streaming Detok, SSE Server
 
-> 关键脚本:`quantize_demo.py` `kvcache.py` `chat_server.py` `build_wordfreq.py`
-> 部署:launchd 常驻 `:8012`,OpenAI 兼容接口挂进 dsh 聊天客户端
+> Scripts: `quantize_demo.py` `kvcache.py` `chat_server.py` `build_wordfreq.py`
+> Deployment: launchd on `:8012`, OpenAI-compatible API serving a chat client
+>
+> 🌐 English | [简体中文](zh/07-inference.md)
 
-训练完只是有了权重。这一站把 110M 模型变成一个**能聊天的服务**:
-采样、KV-cache、流式 detokenizer、HTTP/SSE,全部手写。
+Training only produces weights. This stage turns the 110M model into a
+**chattable service**: sampling, KV-cache, a streaming detokenizer and
+HTTP/SSE — all hand-written.
 
-## 量化:MLX `nn.quantize`
+## Quantization: MLX `nn.quantize`
 
-把 fp32 权重压到 4/8 bit 整数 + 每组一个 scale/zero-point:
+Squeeze fp32 weights into 4/8-bit integers with per-group scale and
+zero-point:
 
-| 精度 | 体积 | val loss | 代价 |
+| Precision | Size | Val loss | Cost |
 |---|---|---|---|
 | fp32 | 441 MB | 2.6908 | — |
 | 8-bit | 124 MB | 2.6904 | ≈0 |
-| 4-bit | 69 MB | 2.7112 | +0.02,体积 1/6.4 |
+| 4-bit | 69 MB | 2.7112 | +0.02, size ÷6.4 |
 
 ```python
 def quantize(model, bits=4, group_size=64):
-    # group_size=64: 每 64 个权重共享一组 scale/zero-point
+    # group_size=64: one scale/zero-point per 64 weights
 ```
 
-原理一句话:权重的动态范围在 64 个一组内很窄,组内量化误差小;
-group_size 越小越准、体积越大。4-bit 的 +0.02 loss 是白送的。
+In one line: weight dynamic range is narrow within a group of 64, so
+intra-group quantization error is small; smaller group_size = more
+accurate but bigger. The +0.02 loss at 4-bit is practically free.
 
-## KV-cache:增量解码的命根子
+## KV-cache: the heart of incremental decoding
 
-自回归生成每步只算 1 个新 token,但朴素做法每步重算整个序列的
-attention——O(T²) 重复计算。观察:
+Autoregressive generation produces one new token per step, but the naive
+approach recomputes attention over the whole sequence every step — O(T²)
+repeated work. The observation:
 
-- 旧 token 的 **K、V 向量不随新 token 出现而改变**(因果性)
-- → 按层缓存 K/V,新 token 只算自己的 q/k/v,和缓存拼接
+- old tokens' **K, V vectors never change** when new tokens arrive
+  (causality)
+- → cache K/V per layer; each new token computes only its own q/k/v and
+  concatenates with the cache
 
 ```python
-# 每层缓存: k_cache[l], v_cache[l]
-# 新 token: q = W_q(x) (1个位置), K/V 拼接缓存
-# 注意: 增量解码没有 causal mask (只有一行 q, 全部可见)
-# 注意: RoPE 用 rope_offset = 缓存长度, 位置不能从 0 重算
+# per-layer caches: k_cache[l], v_cache[l]
+# new token: q = W_q(x) (1 position), K/V concatenated with cache
+# note: incremental decode has no causal mask (one q row, all visible)
+# note: RoPE uses rope_offset = cache length; positions must not restart at 0
 ```
 
-实测 200 token 生成:无 cache 每步重算全序列,有 cache 每步只算 1 个位置。
+Measured over 200 generated tokens: without cache, every step
+recomputes the full sequence; with cache, one position per step.
 
-## 流式服务器:chat_server.py(stdlib)
+## The streaming server: chat_server.py (stdlib only)
 
 ```
 http.server.HTTPServer → /v1/chat/completions (SSE)
-    build_prompt: messages → chat template → 一次前向出第一个 token
-    采样: temperature + top-k (k=40)
-    循环: KV-cache 增量 → detok → 攒句 → yield "data: {...}\n\n"
-    EOS 0 或 max_tokens(256, 客户端可调) → "data: [DONE]"
+    build_prompt: messages → chat template → one forward for token #1
+    sampling: temperature + top-k (k=40)
+    loop: KV-cache increment → detok → sentence accumulation → yield "data: {...}\n\n"
+    EOS 0 or max_tokens(256, client-tunable) → "data: [DONE]"
 ```
 
-launchd 常驻(`com.minigpt.chatserver`),dsh 侧在 `cordis.patch.yml`
-注册 `minigpt-local` provider——小模型以 OpenAI 兼容身份接入聊天客户端。
+Resident under launchd (`com.minigpt.chatserver`); on the client side,
+`cordis.patch.yml` registers `minigpt-local` as a provider — the tiny
+model plugs into a chat client as a fully OpenAI-compatible backend.
 
-## 最大的坑:流式 detokenizer
+## The biggest trap: the streaming detokenizer
 
-旧词表丢空格 + HF batch decode 盲插空格 → 流式输出碎成
-`'Con tain er'`。修复(全在 `chat_server.py` 里):
+Old vocab dropped spaces + HF batch decode blindly re-inserted them →
+streaming output shattered into `'Con tain er'`. The fix (all inside
+`chat_server.py`):
 
-### 词频语言模型 + 动态规划
+### Word-frequency language model + dynamic programming
 
-`build_wordfreq.py` 扫 400MB 训练语料 → 40 万高频词 Counter(16.5 亿词次)。
-解码时拿一段连续 piece,DP 求**最优切分**:相邻 piece 拼起来是高频词
-→ 粘;是单词碎片 → 保持;OOV 且不在词表 → 加空格隔开。
+`build_wordfreq.py` scans 400MB of training corpus → a Counter of 400k
+frequent words (1.65B instances). The decoder takes a run of pieces and
+DPs for the **optimal segmentation**: adjacent pieces that form a
+frequent word → glue; that are word fragments → keep apart; OOV outside
+the lexicon → separate with spaces.
 
-### 五道闸门(防误粘)
+### Five gates (against bad glues)
 
-流式场景 piece 一个个到达,决策必须保守:
+In streaming, pieces arrive one at a time; decisions must stay
+conservative:
 
-1. **功能词保护**:`the/a/is` 等 25 词永远独立,不被左右粘走
-2. **FREQ 成员**:拼出的串在词频表里才允许粘
-3. **数字规则**:`1 6384` 的碎片拼接有专门路径
-4. **JOIN_K=6**:最多看后 6 个 piece 再决定当前接缝
-5. **标点只向左粘** + 开括号例外(`.Taco` 右粘、`( 1st` 处理)
+1. **function-word protection**: 25 words (`the/a/is`…) stay atomic,
+   never glued left or right
+2. **FREQ membership**: a glue may only happen if the result is in the
+   word-frequency table
+3. **number rules**: `1 6384` fragments have a dedicated path
+4. **JOIN_K=6**: at most 6 future pieces inspected before deciding the
+   current seam
+5. **punctuation glues left only** + opening-bracket exception
+   (`( 1st` handling)
 
-### 部署侧的三个运维事实
+### Three operational facts
 
-- launchd 管进程:`launchctl kickstart -k gui/$(id -u)/com.minigpt.chatserver`
-- max_tokens 客户端可调:`"max_tokens": 4096` 直接生效
-- 单元测试 harness:从 chat_server.py 里 splice 出 detok 函数段独立跑,
-  12 个用例 + e2e 验证 `'1. Taco is a brick, 240 cm ( 7" )...'`
+- launchd owns the process:
+  `launchctl kickstart -k gui/$(id -u)/com.minigpt.chatserver`
+- max_tokens is client-tunable: `"max_tokens": 4096` works directly
+- a unit-test harness splices the detok function out of chat_server.py
+  and runs it standalone: 12 cases + e2e check on
+  `'1. Taco is a brick, 240 cm ( 7" )...'`
 
-## 这一站的教训
+## Lessons of this stage
 
-- **detok 是推理栈里最被低估的部分**:训练时没人看它,上线后第一眼就看到它
-- **静默错误最贵**:int32 溢出、batch decode 插空格——都不报错,只让输出变丑
-- 修 token 器的病要换词表(08 章),但 detok 手术让旧词表**先活了下来**
+- **detok is the most underestimated part of the inference stack**:
+  nobody watches it during training; everyone sees it on day one
+- **silent errors cost the most**: int32 overflow, batch-decode space
+  insertion — neither raises an error, both just make output ugly
+- patching a sick tokenizer buys time; **curing** it means a new
+  vocabulary (chapter 08) — but the detok surgery let the old vocabulary
+  survive long enough to prove the point

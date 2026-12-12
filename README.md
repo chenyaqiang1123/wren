@@ -1,71 +1,78 @@
 # wren 🐦
 
-> **一只 110M 的鸟,唱出整条流水线的完整曲目。**
-> 鹪鹩(wren)是北美最小的鸟,体重不到麻雀一半,
-> 却能唱出 150 多种曲目——叫声的复杂度与体型完全不成比例。
-> 这个小语言模型也一样:参数小,但数据、分词、预训练、评估、
-> SFT、LoRA、量化、部署,**一个环节都不缺**。
+**English** | [简体中文](README.zh-CN.md)
 
-# 从零训练一个小语言模型 (Apple Silicon / MLX)
+> **A tiny language model, trained end-to-end on one Mac — every step
+> from first principles.**
+>
+> The wren is the smallest songbird in North America, barely half a
+> sparrow's weight — yet it sings 150+ song types, in the same family as
+> the thrush. This language model is the same: small in parameters,
+> complete in pipeline — data, tokenizer, pretraining, evaluation, SFT,
+> LoRA, quantization, deployment. **Not one stage missing.**
 
-一台 48GB 的 Mac,从零开始,把一个小语言模型**完整地**训练出来:
-下载语料 → 清洗去重 → 训练 BPE 分词器 → 预训练 → 评估 → SFT 对话微调 →
-LoRA → 量化 → KV-cache 流式推理服务器 → 接入聊天客户端 → 字节级分词器重生。
+A 48GB Mac, from zero, trains a small language model **completely**:
+corpus download → cleaning & dedup → BPE tokenizer training →
+pretraining → evaluation → SFT → LoRA → quantization → KV-cache
+streaming server → chat-client integration → byte-level tokenizer
+rebirth.
 
-没有一行是黑盒:每一步都从原理讲到代码,每个决定都有对照实验背书。
+Nothing is a black box: every step is explained from first principles,
+and every decision is backed by a controlled experiment.
 
-## 最终形态
+## The final form
 
-一个 **110M 参数**的 decoder-only 模型,经过 SFT 后能在本地 Mac 上
-流式对话,以 OpenAI 兼容的 SSE 接口挂进任意聊天客户端——
-整个推理栈(采样、KV-cache、detokenizer、HTTP 服务)都是手写 stdlib。
+A **110M-parameter** decoder-only model, SFT'd into a local streaming
+chat assistant, served over an OpenAI-compatible SSE endpoint and
+plugged into a chat client — sampling, KV-cache, detokenizer and HTTP
+server all hand-written with the standard library.
 
-## 成绩单
+## Scoreboard
 
-### 预训练(验证集 32M tokens,val loss 越低越好)
+### Pretraining (32M-token validation set; lower val loss is better)
 
-| 实验 | 参数量 | tokens | val loss | 说明 |
+| Experiment | Params | Tokens | Val loss | Notes |
 |---|---|---|---|---|
-| baseline | 23.2M | 150M | 3.421 | 首版 smoke run |
-| B-fast | 54.5M | 150M | 3.360 | 加宽加深 |
-| ExpA | 23.2M | 2.53B | 3.288 | 数据缩放:2B+ tokens |
-| **B1** | **110M** | **2.35B** | **3.039** | 最终预训练模型 |
-| **ExpC** | 110M | 0.66B | 3.447 | **字节级 32K 词表**:0.753 bits/byte,1/3.6 计算量追平 B1 |
+| baseline | 23.2M | 150M | 3.421 | first smoke run |
+| B-fast | 54.5M | 150M | 3.360 | wider & deeper |
+| ExpA | 23.2M | 2.53B | 3.288 | data scaling: 2B+ tokens |
+| **B1** | **110M** | **2.35B** | **3.039** | final pretrained model |
+| **ExpC** | 110M | 0.66B | 3.447 | **byte-level 32K vocab**: 0.753 bits/byte — ties B1 with 1/3.6 the compute |
 
-### SFT / LoRA(同验证集)
+### SFT / LoRA (same validation set)
 
-| 方法 | 可训练参数 | val loss | 耗时 |
+| Method | Trainable | Val loss | Time |
 |---|---|---|---|
-| 全参 SFT | 110M (100%) | 2.692 | 10.8 min |
+| full SFT | 110M (100%) | 2.692 | 10.8 min |
 | **LoRA** | **1.18M (1.06%)** | **2.687** | **6.8 min** |
 
-LoRA 用 1% 的可训练参数打平了全参微调。
+LoRA ties full fine-tuning with 1% of the trainable parameters.
 
-### 量化(MLX `nn.quantize`, group_size 64)
+### Quantization (MLX `nn.quantize`, group_size 64)
 
-| 精度 | 体积 | val loss | 代价 |
+| Precision | Size | Val loss | Cost |
 |---|---|---|---|
 | fp32 | 441 MB | 2.6908 | — |
 | 8-bit | 124 MB | 2.6904 | ≈0 |
-| 4-bit | 69 MB | 2.7112 | +0.02,体积 1/6.4 |
+| 4-bit | 69 MB | 2.7112 | +0.02, size ÷6.4 |
 
-### 分词器(10MB 语料实测)
+### Tokenizer (10MB corpus, measured)
 
-| | 旧 bpe_16k | 新 bpe_32k(字节级) |
+| | Old bpe_16k | New bpe_32k (byte-level) |
 |---|---|---|
-| 压缩率 | 4.03 字符/tok | **4.56 字符/tok** (-11.5%) |
-| 空格 | 编码时静默丢弃 | `Ġ` 一等公民 |
-| 未知字符 | 变 `unk`,不可逆 | 256 字节兜底,精确 roundtrip |
-| 模型 val bits/byte | 0.751(287k 步) | **0.753(80k 步,1/3.6 计算量)** |
+| compression | 4.03 chars/tok | **4.56 chars/tok** (−11.5%) |
+| spaces | silently dropped at encode time | `Ġ`, first-class citizens |
+| unknown chars | `unk`, irreversible | 256-byte fallback, exact roundtrip |
+| model val bits/byte | 0.751 (287k steps) | **0.753 (80k steps, 1/3.6 compute)** |
 
-## 流水线全景
+## Pipeline at a glance
 
 ```
 FineWeb-Edu (parquet shards)
-   │  clean_data.py     质量分≥2.5, 长度过滤, 行重复/乱码过滤, MinHash+LSH 去重
-   │  merge_dedup.py    全局 SHA1 精确去重, \n\n\n 文档分隔
+   │  clean_data.py     edu_score≥2.5, length filter, line-repeat/garble, MinHash+LSH dedup
+   │  merge_dedup.py    global SHA1 exact dedup, \n\n\n document separator
    ▼
-train.txt 3.1GB / train_A.txt 9.5GB  (干净英文语料)
+train.txt 3.1GB / train_A.txt 9.5GB  (clean English corpus)
    │
    ├─ build BPE 16K ────────────┐
    ▼                            ▼
@@ -77,38 +84,40 @@ minigpt.py + train.py ──► ckpt_expB (110M, 2.35B tokens, val 3.039)
    │                            │
    │  quantize_demo.py          │  chat_server.py (KV-cache + SSE + detok DP)
    ▼                            ▼
-ckpt_sft_q4 (69MB)        launchd 常驻 :8012 ──► dsh 聊天客户端
+ckpt_sft_q4 (69MB)        launchd daemon :8012 ──► dsh chat client
 ```
 
-## 章节目录
+## Chapters
 
-| 章 | 内容 | 关键脚本 |
+| Ch. | Content | Scripts |
 |---|---|---|
-| [01 数据](docs/01-data.md) | FineWeb-Edu 下载、质量清洗、两级去重 | `clean_data.py` `merge_dedup.py` |
-| [02 分词器](docs/02-tokenizer.md) | BPE 从零原理、16K 词表、后来的病理解剖 | `build_bpe32.py` |
-| [03 预训练](docs/03-pretrain.md) | MiniGPT 架构、训练循环、数据/规模缩放实验 | `minigpt.py` `train.py` |
-| [04 评估](docs/04-eval.md) | val loss、探针续写、跨实验对照 | `eval.py` `generate.py` |
-| [05 SFT](docs/05-sft.md) | chat template、loss masking、Dolly-15k | `prepare_sft_data.py` `sft.py` |
-| [06 LoRA](docs/06-lora.md) | 低秩适配原理、1.06% 参数打平全参 | `lora.py` |
-| [07 推理与部署](docs/07-inference.md) | 量化、KV-cache、流式 detok、SSE 服务器 | `quantize_demo.py` `kvcache.py` `chat_server.py` |
-| [08 字节级 BPE](docs/08-byte-bpe.md) | 词表污染病理、GPT-2 方案、重训对照实验 | `build_bpe32.py` |
+| [01 Data](docs/01-data.md) | FineWeb-Edu download, cleaning, two-level dedup | `clean_data.py` `merge_dedup.py` |
+| [02 Tokenizer](docs/02-tokenizer.md) | BPE from scratch, the 16K vocab, its autopsy | `build_bpe32.py` |
+| [03 Pretraining](docs/03-pretrain.md) | MiniGPT architecture, training loop, scaling experiments | `minigpt.py` `train.py` |
+| [04 Evaluation](docs/04-eval.md) | val loss, probes, cross-experiment controls | `eval.py` `generate.py` |
+| [05 SFT](docs/05-sft.md) | chat template, loss masking, Dolly-15k | `prepare_sft_data.py` `sft.py` |
+| [06 LoRA](docs/06-lora.md) | low-rank adaptation; 1.06% ties full fine-tuning | `lora.py` |
+| [07 Inference](docs/07-inference.md) | quantization, KV-cache, streaming detok, SSE server | `quantize_demo.py` `kvcache.py` `chat_server.py` |
+| [08 Byte-level BPE](docs/08-byte-bpe.md) | vocabulary contamination, the GPT-2 recipe, retrain experiment | `build_bpe32.py` |
 
-## 快速开始
+中文版见 [docs/zh/](docs/zh/)。
+
+## Quick start
 
 ```bash
-# 环境: Apple Silicon Mac, Python 3.11+
+# Environment: Apple Silicon Mac, Python 3.11+
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
-# 1. 数据 (需要 ~45GB 磁盘; parquet 分片从 HF 下载)
+# 1. Data (needs ~45GB disk; parquet shards from HF)
 .venv/bin/python download_shards.py
 .venv/bin/python clean_data.py            # parquet → clean_*.txt
 .venv/bin/python merge_dedup.py data/train_A.txt data/clean_2016.txt data/clean_2022.txt
 
-# 2. 分词器 + 预训练
+# 2. Tokenizer + pretraining
 .venv/bin/python train.py data/train_A.txt data/bpe_16k.json ckpt_expB data/val.txt
-#    环境变量: N_LAYER=12 N_EMBD=768 N_HEAD=12 STEPS=287000 BATCH_TOKENS=8192 ...
+#    env knobs: N_LAYER=12 N_EMBD=768 N_HEAD=12 STEPS=287000 BATCH_TOKENS=8192 ...
 
-# 3. 评估
+# 3. Evaluation
 .venv/bin/python eval.py ckpt_expB data/bpe_16k.json data/val.txt
 
 # 4. SFT (Dolly-15k) + LoRA
@@ -116,27 +125,32 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python sft.py  data/sft_train.npy ckpt_sft
 .venv/bin/python lora.py data/sft_train.npy ckpt_lora
 
-# 5. 聊天服务器 (OpenAI 兼容 SSE, :8012)
+# 5. Chat server (OpenAI-compatible SSE, :8012)
 .venv/bin/python chat_server.py ckpt_sft 8012
 curl http://127.0.0.1:8012/v1/chat/completions \
   -d '{"model":"minigpt-sft","messages":[{"role":"user","content":"What is a taco?"}],"stream":true}'
 ```
 
-## 硬件与工程笔记
+## Hardware & engineering notes
 
-- **单卡 Metal**:48GB 统一内存。110M 模型 + BATCH_TOKENS=8192 激活约 13GB;
-  与常驻服务叠加时用 `MICRO_BATCH=2048` 梯度累积,数学等价、内存减半。
-- **2.5B tokens 的 id 流 (~10GB)** 不能整体进内存:编码时流式写 int32 二进制,
-  训练时 `np.memmap` 随机读窗口,常驻内存与语料大小无关。
-- 训练吞吐参考:M4 Max 级 110M 模型约 21K tok/s,2.35B tokens 约 30 小时。
-- 随机偏移抽样用 numpy int64 RNG——语料 token 数超过 MLX int32 上限时
-  `mx.random.randint` 会静默溢出返回 0。
+- **Single Metal device**: 48GB unified memory. 110M model +
+  BATCH_TOKENS=8192 activations ≈ 13GB; overlaid with resident services,
+  use `MICRO_BATCH=2048` gradient accumulation — mathematically
+  equivalent, half the memory.
+- **2.5B-token id stream (~10GB)** never fits in memory: encode to int32
+  binary in a stream, train through `np.memmap` random-offset windows —
+  resident memory is independent of corpus size.
+- Training throughput reference: a 110M model on M4-Max-class hardware
+  runs ~21K tok/s; 2.35B tokens in ~30 hours.
+- Random-offset sampling uses a numpy int64 RNG — past 2.1B tokens
+  `mx.random.randint` silently overflows and returns 0.
 
-## 参考
+## References
 
-- 整体路线参考 [luka0x12/Lyra](https://github.com/luka0x12/Lyra)(326M 参数全流程)
-- [FineWeb-Edu](https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu) 语料
-- [Dolly-15k](https://github.com/databrickslabs/dolly) SFT 数据
+- Overall route: [luka0x12/Lyra](https://github.com/luka0x12/Lyra)
+  (326M-parameter end-to-end walkthrough)
+- [FineWeb-Edu](https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu) corpus
+- [Dolly-15k](https://github.com/databrickslabs/dolly) SFT data
 
 ## License
 

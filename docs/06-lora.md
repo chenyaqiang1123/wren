@@ -1,53 +1,62 @@
-# 06 LoRA:1.06% 的参数打平全参微调
+# 06 LoRA: 1.06% of the Parameters Ties Full Fine-tuning
 
-> 关键脚本:`lora.py`
-> 产物:`ckpt_lora/` 可训练参数 1.180M,val loss 2.687
+> Script: `lora.py`
+> Artifact: `ckpt_lora/` — 1.180M trainable params, val loss 2.687
+>
+> 🌐 English | [简体中文](zh/06-lora.md)
 
-## 原理:低秩增量
+## Principle: the low-rank increment
 
-全参微调改的是每个权重矩阵 W(d×k)。LoRA 的观察:微调所需的**改变量**
-ΔW 是低秩的——任务只激活了模型的一小部分自由度。于是:
+Full fine-tuning modifies every weight matrix W (d×k). LoRA's
+observation: the *delta* ΔW needed for adaptation is low-rank — a task
+only activates a small slice of the model's degrees of freedom:
 
 ```
 W' = W + B @ A        B: d×r, A: r×k,  r=8
 ```
 
-- W 冻结(预训练权重原样保留)
-- 只训 A、B:参数量从 d×k 降到 r×(d+k)
-- 训练时:输出 = `W x + B(A x) * alpha/r`
-- 推理时可把 B@A 合并进 W,**零延迟开销**
+- W frozen (pretrained weights kept as-is)
+- only A, B trained: parameters drop from d×k to r×(d+k)
+- at train time: output = `W x + B(A x) * alpha/r`
+- at inference B@A can be merged into W — **zero latency overhead**
 
-加在 attention 的 q/k/v/o 四个投影上。
+Applied to the attention q/k/v/o projections.
 
-## 实测:1.06% 参数,打平 100%
+## Measurement: 1.06% of parameters ties 100%
 
-| 方法 | 可训练参数 | val loss | 耗时 |
+| Method | Trainable | Val loss | Time |
 |---|---|---|---|
-| 全参 SFT | 110M (100%) | 2.692 | 10.8 min |
+| full SFT | 110M (100%) | 2.692 | 10.8 min |
 | **LoRA r=8** | **1.180M (1.06%)** | **2.687** | **6.8 min** |
 
-LoRA 甚至略好(噪声级别)——对 SFT 这种"轻推行为分布"的任务,
-全参微调的额外容量根本用不上。
+LoRA is even marginally better (noise level) — for SFT, a task that
+merely *nudges* the behavior distribution, the extra capacity of full
+fine-tuning goes unused.
 
-## 关键超参
+## Key hyperparameters
 
-- **r(rank)= 8**:低秩的秩。任务越复杂 r 越大;SFT 对话 8 足够
-- **alpha**:增量的缩放,惯例取 2×r 或 r
-- **lr**:和全参同量级(1e-3 级)——A、B 从零开始,但乘积起点是 0
-- 初始化:A 随机小值、B 全零 → 训练开始时 ΔW=0,不破坏预训练模型
+- **r (rank) = 8**: the rank of the low-rank factorization. Harder tasks
+  want larger r; 8 suffices for chat SFT
+- **alpha**: scaling of the increment; convention 2×r or r
+- **lr**: same order as full fine-tuning (1e-3 scale) — A and B start
+  from scratch, but their product starts at 0
+- initialization: A random small, B all zeros → ΔW = 0 at step 0, the
+  pretrained model is undisturbed
 
-## MLX 实现要点(踩坑记录)
+## MLX implementation notes (gotchas)
 
-- 参数遍历:用 `mlx.utils.tree_flatten / tree_map`,LoRA 包装后的模型
-  结构是嵌套 dict,不能裸 for
-- `take_along_axis` 而不是布尔索引(MLX 0.32 没有 bool indexing)
-- 冻结 = 不进 optimizer 的参数列表,前向时 `mx.stop_gradient(W)` 省梯度图
+- parameter traversal via `mlx.utils.tree_flatten / tree_map` — the
+  LoRA-wrapped model is nested dicts, not a flat list
+- `take_along_axis` instead of boolean indexing (MLX 0.32 has no bool
+  indexing)
+- freezing = omitting from the optimizer's parameter list, plus
+  `mx.stop_gradient(W)` on the forward pass to prune the gradient graph
 
-## 什么时候该用 LoRA
+## When to use LoRA
 
-| 场景 | 选择 |
+| Scenario | Choice |
 |---|---|
-| 换行为(指令→对话) | LoRA 足够 |
-| 灌新知识、换语言、领域适配 | 全参或大 r |
-| 多任务共存 / 热切换 | LoRA(每个任务一份 4.6MB 增量) |
-| 推理延迟敏感 | 任意(merge 后无开销) |
+| behavior change (instruction → chat) | LoRA suffices |
+| injecting knowledge, new language, domain adaptation | full, or large r |
+| multi-task / hot-swapping | LoRA (4.6MB increment per task) |
+| latency-sensitive inference | either (merged = free) |

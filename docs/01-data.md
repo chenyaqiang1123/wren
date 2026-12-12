@@ -1,66 +1,79 @@
-# 01 数据:从 parquet 分片到 9.5GB 干净语料
+# 01 Data: From Parquet Shards to 9.5GB of Clean Corpus
 
-> 关键脚本:`download_shards.py` `clean_data.py` `merge_dedup.py`
+> Scripts: `download_shards.py` `clean_data.py` `merge_dedup.py`
+>
+> 🌐 English | [简体中文](zh/01-data.md)
 
-语料决定模型的天花板——模型架构的差距可以用规模换,数据的差距没有。
-这一站解决三个问题:**哪来的数据、怎么洗、怎么保证不重复**。
+The corpus sets the model's ceiling. Architecture gaps can be traded for
+scale; data gaps cannot. This stage answers three questions: **where the
+data comes from, how it is cleaned, and how duplicates are eliminated**.
 
-## 来源:FineWeb-Edu
+## Source: FineWeb-Edu
 
-[FineWeb-Edu](https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu) 是
-HuggingFace 从 96 个 CommonCrawl 快照里,用一个小分类器(以 Llama-3 70B 的
-教育质量评分为标签训练)筛出来的"教科书级"网页文本。每个分片自带
-`edu_score`,我们只用高分段。
+[FineWeb-Edu](https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu) is
+HuggingFace's "textbook-quality" web text: 96 CommonCrawl snapshots filtered
+by a small classifier trained on Llama-3 70B quality grades. Every shard
+ships with an `edu_score`; we keep only the high band.
 
 ```bash
-.venv/bin/python download_shards.py   # 拉 parquet 分片
+.venv/bin/python download_shards.py   # fetch parquet shards
 ```
 
-## 清洗:clean_data.py
+## Cleaning: clean_data.py
 
-对每个 parquet 分片做四层过滤,输出 `\n\n\n` 分隔的纯文本:
+Four filters per shard, emitting `\n\n\n`-separated plain text:
 
-1. **质量分**:`edu_score >= 2.5`(低分文档是导航页、cookie 墙、SEO 垃圾)
-2. **长度**:200 ~ 50,000 字符(太短没信息,太长是多页拼合)
-3. **行重复**:同一行在文档内反复出现 → 模板页/侧栏垃圾,丢弃
-4. **乱码**:非字母数字字符占比过高 → 编码坏页,丢弃
+1. **Quality score**: `edu_score >= 2.5` (low scores are nav pages,
+   cookie walls, SEO spam)
+2. **Length**: 200 – 50,000 characters (too short carries no signal,
+   too long is multi-page concatenation)
+3. **Line repetition**: a line repeated within a document → template-page
+   junk, dropped
+4. **Garbled text**: high non-alphanumeric ratio → broken encoding, dropped
 
-外加 **MinHash + LSH 近似去重**:每篇文档算 128 个 MinHash 指纹,
-局部敏感哈希分桶,同桶的文档对做 Jaccard 相似度,超阈值丢一份。
-这抓的是"改写级"重复(同一个新闻稿 50 个网站转发,字字不同但内容相同)。
+Plus **MinHash + LSH near-duplicate detection**: each document gets 128
+MinHash fingerprints, bucketed by locality-sensitive hashing; documents
+sharing a bucket are compared by Jaccard similarity, and the loser is
+dropped. This catches *paraphrase-level* duplicates (the same press
+release syndicated across 50 sites — different words, same content).
 
-## 全局精确去重:merge_dedup.py
+## Global exact dedup: merge_dedup.py
 
-分片内去重只管住了分片之间;合并所有干净分片时再做一层:
+In-shard dedup only covers one shard. When merging all clean shards:
 
 ```bash
 .venv/bin/python merge_dedup.py data/train_A.txt data/clean_2016.txt data/clean_2022.txt
 ```
 
-对每篇文档(按 `\n\n\n` 切)做归一化后取 SHA1,全局字典判重。
-精确去重 + 近似去重双保险。
+Each document (split on `\n\n\n`) is normalized and SHA1-hashed against a
+global dict. Exact dedup + near dedup = double insurance.
 
-## 最终语料
+## Final corpus
 
-| 文件 | 大小 | 用途 |
+| File | Size | Role |
 |---|---|---|
-| `train.txt` | 3.1 GB | 清洗前缀,后续实验的主语料 |
-| `train_A.txt` | 9.5 GB | 全量,预训练 B1 用(~2.35B tokens) |
-| `val.txt` | 32 MB | 验证集,从头到尾没进过训练 |
+| `train.txt` | 3.1 GB | clean prefix, corpus for later experiments |
+| `train_A.txt` | 9.5 GB | full set, used for pretrain B1 (~2.35B tokens) |
+| `val.txt` | 32 MB | validation set, never trained on |
 
-## 踩过的坑
+## Traps we stepped in
 
-- **文档边界**:训练时随机挖 512-token 窗口,窗口会跨文档——这是有意的
-  ("无限续写"不卡住的原因:模型根本不知道文档边界),但要求文档分隔符
-  干净,所以统一用 `\n\n\n`。
-- **中文污染**:清洗后语料里 CJK 字频只有 0.001%,但 200MB 内就有
-  712 个**唯一**汉字——每篇零星中文文档贡献几百个新字符。
-  这个"多样性污染"在分词器一站引爆,见 [08 章](08-byte-bpe.md)。
-- **编码产物不能进内存**:9.5GB 语料编码后 id 流 ~10GB,训练用
-  `np.memmap` 按需调页,详见 [03 章](03-pretrain.md)。
+- **Document boundaries**: training digs random 512-token windows that
+  straddle documents. This is intentional — the model never learns where
+  documents end, so generation never stalls at a boundary. But it demands
+  clean separators, hence the uniform `\n\n\n`.
+- **CJK contamination**: CJK is only 0.001% of the cleaned corpus by
+  frequency, yet 200MB of it contains 712 *unique* Chinese characters —
+  each stray Chinese document contributes hundreds of new characters.
+  This "diversity contamination" later detonated inside the tokenizer,
+  see [08](zh/08-byte-bpe.md).
+- **The id stream won't fit in memory**: 9.5GB of text encodes to ~10GB
+  of ids; training reads it through `np.memmap`. Details in
+  [03](zh/03-pretrain.md).
 
-## 数据缩放的直觉
+## Data-scaling intuition
 
-同样的模型,数据从 150M tokens 加到 2.35B tokens,val loss 3.42 → 3.04。
-Chinchilla 定律告诉我们小模型应该喂相对更多的 token——110M 模型配
-2.35B tokens(约 21 tokens/参数)是偏保守的下限,收益仍然显著。
+Same model, 150M → 2.35B tokens: val loss 3.42 → 3.04. Chinchilla says
+small models deserve relatively *more* tokens; 110M parameters at 2.35B
+tokens (~21 tokens/parameter) is a conservative floor — and it still paid
+off handsomely.

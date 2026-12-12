@@ -1,22 +1,26 @@
-# 05 SFT:从"续写机器"到"对话助手"
+# 05 SFT: From Completion Machine to Chat Assistant
 
-> 关键脚本:`prepare_sft_data.py` `sft.py`
-> 数据:[Dolly-15k](https://github.com/databrickslabs/dolly) 人工指令集
-> 产物:`ckpt_sft/` val loss 2.692
+> Scripts: `prepare_sft_data.py` `sft.py`
+> Data: [Dolly-15k](https://github.com/databrickslabs/dolly), human-written instructions
+> Artifact: `ckpt_sft/` val loss 2.692
+>
+> 🌐 English | [简体中文](zh/05-sft.md)
 
-## 预训练模型缺什么
+## What the pretrained model lacks
 
-B1 学完了整个英文互联网的统计规律——它会**续写**一切,但不会**回答**:
+B1 learned the statistical laws of the entire English internet — it
+**continues** everything but doesn't **answer**:
 
 ```
 '### Instruction:\nWhat is a taco?\n\n### Response:\nA taco is a Mexican
- food. Another taco is...'   ← 它开始罗列更多 taco 条目
+ food. Another taco is...'   ← it starts listing more taco entries
 ```
 
-缺的不是知识,是**行为的条件化**:让"下一词预测"在指令语境下
-收敛到"回答"而不是"续写"。SFT 就是教这个行为。
+The missing piece isn't knowledge, it's **conditioning of behavior**:
+making next-token prediction converge on "answer" instead of "continue"
+when the context is an instruction. SFT teaches exactly that behavior.
 
-## Chat template:给对话一个语法
+## Chat template: a grammar for dialogue
 
 ```
 ### Instruction:
@@ -27,57 +31,63 @@ B1 学完了整个英文互联网的统计规律——它会**续写**一切,但
 
 ```
 
-所有训练样本都拼成这个格式,模型学的就是"看到 `### Response:`
-之后该生成什么"。推理时同样的拼法——**模板就是协议**,两边必须逐字符一致。
+Every training sample is assembled into this format; the model learns
+"what comes after `### Response:`". At inference the same assembly —
+**the template is the protocol**, and both sides must match
+character-for-character.
 
-## Loss masking:只学答案,不学问题
+## Loss masking: learn the answer, not the question
 
-一条样本里,问题部分模型**已经看到了**(它是条件,不是目标)。
-如果不 mask,模型会浪费容量去学"怎么拼出问题"——而问题是从固定分布
-采样的,学它没有信息量:
+In a sample, the model has already *seen* the question part (it is the
+condition, not the target). Without masking, the model would spend
+capacity learning "how to assemble a question" — while questions are
+sampled from a fixed distribution, carrying no information:
 
 ```python
 loss_i = cross_entropy(logits[t-1], ids[t]) * mask[t]
-# mask: 问题段 0, 回答段 1
-# 均值 = 被 mask 的 token 数(不能除以全长!)
+# mask: 0 on the question span, 1 on the response span
+# mean over masked tokens only (not over the full length!)
 ```
 
-## 数据管线:prepare_sft_data.py
+## Data pipeline: prepare_sft_data.py
 
 ```
-dolly_triples.json (15k 条, 11 类任务)
-  → 拼 chat template
-  → bpe_16k 分词, 同时记录 mask
+dolly_triples.json (15k examples, 11 task categories)
+  → assemble chat template
+  → bpe_16k tokenize, recording the mask in parallel
   → sft_train.npy + sft_train_mask.npy   (int32 ids + 0/1 mask)
-  → 95/5 切分验证集
+  → 95/5 train/val split
 ```
 
-产物:`sft_train` 3.19M tokens / `sft_val` 94.8K tokens。
+Result: `sft_train` 3.19M tokens / `sft_val` 94.8K tokens.
 
-## 训练:sft.py
+## Training: sft.py
 
-和预训练同构,只有三处不同:
+Isomorphic to pretraining, with three differences:
 
-1. **数据**:不再是 memmap 随机窗口,而是**整条样本**按顺序喂
-   (样本本来就有边界)
-2. **loss**:加权 cross-entropy(见上)
-3. **lr**:2e-3 → **6e-4**,只训 ~3 epoch——数据量小 1700 倍,
-   大 lr 会把预训练权重冲垮
+1. **Data**: no memmap random windows — **whole samples** fed in order
+   (samples have natural boundaries)
+2. **Loss**: weighted cross-entropy (see above)
+3. **lr**: 2e-3 → **6e-4**, only ~3 epochs — 1700× less data, and a large
+   lr would wash away the pretrained weights
 
 ```bash
 .venv/bin/python sft.py data/sft_train.npy ckpt_sft
-# val 2.692 vs 预训练 3.039; 10.8 分钟训完
+# val 2.692 vs pretrain 3.039; trained in 10.8 minutes
 ```
 
-## 为什么 2.69 < 3.04 不矛盾
+## Why 2.69 < 3.04 is not a contradiction
 
-SFT 的 val loss 是在**回答段**上算的(问题段被 mask),而且对话文本
-的熵本来就低——这是不同考卷上的分数,只能纵向比(SFT 前后同一份考卷),
-不能横向比。真正的能力跃迁要看探针:B1 只会续写,SFT 后开始回答。
+SFT val loss is computed **only on response spans** (questions are
+masked), and dialogue text has lower entropy anyway — these are scores on
+different exams, comparable only vertically (same exam before/after SFT),
+never horizontally. The real capability jump shows in the probes: B1 only
+continued text; after SFT it answers questions.
 
-## 副作用预警
+## A side-effect warning
 
-SFT 数据只有 15k 条、3.19M tokens——**不到预训练的 0.15%**。
-110M 模型在这上面训 3 个 epoch,泛化边界很窄:问了模板外的问题
-(比如没有 Response 段的长文对话)行为会漂。这是下一章 LoRA
-和后面"数据扩到 50–100K"待办的动机。
+SFT data is 15k examples / 3.19M tokens — **less than 0.15% of
+pretraining**. 110M parameters over 3 epochs on this risks a narrow
+generalization boundary: ask something outside the template (a long
+conversation without Response turns) and behavior drifts. This motivates
+both chapter 06's LoRA and the "expand data to 50–100K" backlog item.

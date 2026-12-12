@@ -20,3 +20,5 @@ nohup.out
 .hf_home/
 *.out
 reqlog.jsonl
+server.err
+*.pid

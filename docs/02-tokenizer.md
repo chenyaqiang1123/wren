@@ -1,41 +1,50 @@
-# 02 分词器:BPE 从零原理与 16K 词表
+# 02 Tokenizer: BPE from First Principles and a 16K Vocabulary
 
-> 关键脚本:`build_bpe32.py`(字节级版见 [08 章](08-byte-bpe.md))
-> 产物:`data/bpe_16k.json`
+> Script: `build_bpe32.py` (byte-level version in [08](08-byte-bpe.md))
+> Artifact: `data/bpe_16k.json`
+>
+> 🌐 English | [简体中文](zh/02-tokenizer.md)
 
-## 为什么需要分词器
+## Why a tokenizer at all
 
-模型只认识整数。分词器 = 文本 ↔ 整数序列的双向映射,它同时决定了:
+The model only knows integers. The tokenizer is the bidirectional map
+between text ↔ integer sequences, and it decides:
 
-- **词表大小**:embedding 矩阵的行数,直接影响参数量和 softmax 开销
-- **压缩率**:每个 token 装多少字符 → 同样的 context window 能装多少文本
-- **训练效率**:压缩率高 13%,同样的步数模型就多读 13% 的文本
+- **Vocabulary size**: rows of the embedding matrix; affects parameters
+  and softmax cost
+- **Compression ratio**: characters per token → how much text fits in the
+  same context window
+- **Training efficiency**: 13% better compression means the model reads
+  13% more text for the same number of steps
 
-## BPE 算法(从字母表练到词表)
+## BPE, from alphabet to vocabulary
 
-Byte Pair Encoding 的思路朴素得惊人——**数相邻符号对,合并出现最多的**:
-
-```
-初始: 字母表 = 语料中出现的所有字符 (我们的语料: 9424 个)
-循环 6959 次:
-  1. 统计当前所有相邻符号对 (a,b) 的出现频次
-  2. 取频次最高的对,合并成新符号 "ab",加入词表
-  3. 直到词表到达目标大小 (16384)
-```
-
-训完后,高频词如 `container` 已经被一路合并成单个 token,
-低频词保留更多碎片——**BPE 就是数据驱动的"字典 + 后缀规则"**。
-
-词表结构(实测 `bpe_16k.json`):
+Byte Pair Encoding is astonishingly simple — **count adjacent symbol
+pairs, merge the most frequent one**:
 
 ```
-16384 = 9424 单字符 (其中 5931 个是汉字!) + 6960 多字符 token
-      = 256 ASCII/拉丁 + 6959 次合并
+start: alphabet = every character in the corpus (ours: 9424)
+loop 6959 times:
+  1. count frequency of every adjacent pair (a, b)
+  2. merge the most frequent pair into a new symbol "ab"
+  3. until the vocabulary reaches its target size (16384)
 ```
 
-那 5931 个汉字是语料清洗的漏网之鱼,是个**定时炸弹**,见第 08 章。
+After training, frequent words like `container` have been merged into
+single tokens; rare words keep more fragments — **BPE is a
+data-driven "dictionary + suffix rules"**.
 
-## 编码一次发生了什么
+Vocabulary anatomy (measured on `bpe_16k.json`):
+
+```
+16384 = 9424 single chars (5931 of them Chinese!) + 6960 multi-char tokens
+      = 256 ASCII/Latin + 6959 merges
+```
+
+Those 5931 Chinese characters leaked through corpus cleaning. They are
+a **time bomb** — see chapter 08.
+
+## What encoding actually does
 
 ```python
 tok = Tokenizer.from_file("data/bpe_16k.json")
@@ -44,38 +53,45 @@ tok.encode("Container To Render")
 # pieces = ['Con', 'tain', 'er', 'To', 'R', 'en', 'der']
 ```
 
-注意 19 个字符变 7 个 id——**两个空格去哪了?** 这就是本案的核心,见下。
+Nineteen characters became 7 ids — **so where did the two spaces go?**
+The heart of the case, revealed below.
 
-## 这个旧词表的三宗罪(后来全部实锤)
+## Three sins of the old vocabulary (all confirmed later)
 
-1. **丢空格**:词表 16384 个 token 里,以空格开头的 = **0 个**。
-   没有 pre_tokenizer 的 BPE 直接在整串字符上做合并,空格字符虽然参与
-   配对,但 `" "` 从没成为独立 token;解码端 HF 的 batch decode 只能
-   在相邻 piece 之间**盲插**空格 → `'Con tain er To R en der'` 大碎片。
-2. **静默 unk**:`容器与渲染` → `['容','器','与','unk','染']`。
-   `渲`(U+6E32)不在 9424 字母表里(那 9424 个也是采样训出来的,
-   不是全集),直接映射 unk——**信息不可逆丢失**。
-3. **不可逆解码**:没有 decoder,encode→decode 有损,piece 边界不带
-   空格/位置信息,一切靠猜。
+1. **Dropped spaces**: tokens starting with a space = **0 out of 16384**.
+   BPE without a pre-tokenizer merges over the raw string; `" "` never
+   became a standalone token, and the batch decoder can only *blindly*
+   re-insert spaces between adjacent pieces → `"Con tain er To R en der"`
+   with huge fragments.
+2. **Silent unk**: `容器与渲染` → `['容','器','与','unk','染']`.
+   `渲` (U+6E32) was never in the 9424-char alphabet (the alphabet was
+   itself sampled, not complete) → mapped to unk, **irreversible loss**.
+3. **Irreversible decode**: no decoder; encode→decode loses information,
+   piece boundaries carry no space/position info. Everything is guessed.
 
-## 推理端的第一轮补救:detokenizer 手术
+## First rescue on the inference side: the detokenizer surgery
 
-模型不换,先在解码端修:HF batch decode 会把 `['Con','tain','er']` 解成
-`"Con tain er"`。修复方案(在 [07 章](07-inference.md) 的 chat_server.py 里):
+Instead of retraining, patch the decode side: HF batch decode turns
+`['Con','tain','er']` into `"Con tain er"`. The fix (inside
+`chat_server.py`, chapter [07](07-inference.md)):
 
-- 流式拿到每个 piece,用**词频语言模型 + 动态规划**决定哪些相邻
-  piece 该粘回去:`"Con"+"tain"+"er"` 拼成词概率高就粘
-- 词频表来自语料本身:`build_wordfreq.py` 扫 400MB 训练语料得到
-  40 万高频词的 Counter(16.5 亿词次)
-- 五道闸门防误粘:功能词保护、数字规则、开括号例外、标点只向左粘……
+- stream each piece and use a **word-frequency language model + dynamic
+  programming** to decide which adjacent pieces glue back together:
+  `"Con"+"tain"+"er"` is high-probability as one word → glue
+- the frequency table comes from the corpus itself: `build_wordfreq.py`
+  scans 400MB of training text into a Counter of 400k frequent words
+  (1.65B word instances)
+- five gates against bad glues: function-word protection, number rules,
+  opening-bracket exception, punctuation glues left only…
 
-修得好但不根治——**根治要换词表**,那是第 08 章的事。
+It works well but doesn't cure the disease — **the cure is a new
+vocabulary**: chapter 08.
 
-## 小结
+## Summary
 
-| 概念 | 一句话 |
+| Concept | One line |
 |---|---|
-| BPE | 反复合并最高频相邻对,数据驱动构造词表 |
-| pre_tokenizer | 先把文本切成段再进 BPE 的预切分器(旧词表:没有) |
-| unk | 字母表外的字符的兜底(有损!) |
-| 压缩率 | 字符/token,决定 context 利用率和训练效率 |
+| BPE | repeatedly merge the most frequent adjacent pair; data-driven vocabulary |
+| pre_tokenizer | the pre-splitter that feeds segments into BPE (old vocab: none) |
+| unk | fallback for characters outside the alphabet (lossy!) |
+| compression | chars/token; drives context utilization and training efficiency |

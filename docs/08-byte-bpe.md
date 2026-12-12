@@ -1,106 +1,120 @@
-# 08 字节级 BPE:词表重生与重训对照
+# 08 Byte-level BPE: A Vocabulary Rebirth and a Retrain Experiment
 
-> 关键脚本:`build_bpe32.py`
-> 产物:`data/bpe_32k.json` + 重训实验 `ckpt_expC/`
+> Script: `build_bpe32.py`
+> Artifacts: `data/bpe_32k.json` + retrain experiment `ckpt_expC/`
+>
+> 🌐 English | [简体中文](zh/08-byte-bpe.md)
 
-## 病理:0.001% 的中文吃掉了 36% 的词表
+## The pathology: 0.001% Chinese ate 36% of the vocabulary
 
-02 章埋的雷在这里引爆。采样扫描 9.5GB 语料:
-
-```
-train_A.txt:  CJK 字频仅 0.001%,但 200MB 内有 712 个唯一汉字
-```
-
-中文是**多样性污染**——每个汉字都长得不一样,每篇零星中文文档
-贡献几百个新字符。数量稀薄,字母表疯涨。后果:
+The bomb planted in chapter 02 detonates here. A sampling scan of the
+9.5GB corpus:
 
 ```
-bpe_16k 词表 16384 = 9424 单字符 (5931 个汉字!) + 6960 多字符
+train_A.txt: CJK is only 0.001% by frequency, yet 200MB contains
+712 unique Chinese characters
 ```
 
-**36% 的词表预算花在了几乎不出现的汉字上**,而英文高频词、
-带空格的词形全被挤出去。实测三宗罪:
+Chinese is a **diversity contamination** — every character is shaped
+differently; each stray Chinese document contributes hundreds of new
+characters. Thin in volume, ravenous in alphabet. Consequences:
 
-1. 词表里以空格开头的 token = **0 个**,编码静默丢空格
-2. `容器与渲染` → `['容','器','与','unk','染']`——`渲` 不在 9424
-   字母表,变 unk,**不可逆丢失**
-3. 无 decoder,batch decode 靠盲插空格猜
+```
+bpe_16k vocab 16384 = 9424 single chars (5931 Chinese!) + 6960 multi-char
+```
 
-## 字节级 BPE:GPT-2 的方案
+**36% of the vocabulary budget was spent on characters that almost never
+appear**, while high-frequency English words and space-prefixed forms got
+squeezed out. Three confirmed sins:
 
-三件装备:
+1. tokens starting with a space = **0 of 16384**; encoding silently
+   drops spaces
+2. `容器与渲染` → `['容','器','与','unk','染']` — `渲` wasn't in the
+   9424-char alphabet → unk, **irreversible loss**
+3. no decoder; batch decode guesses space placement blindly
+
+## Byte-level BPE: the GPT-2 recipe
+
+Three pieces of equipment:
 
 ```python
 tok = Tokenizer(models.BPE())
 tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
 trainer = trainers.BpeTrainer(
     vocab_size=32000,
-    initial_alphabet=[chr(b) for b in range(256)],  # ← 256 字节打满
+    initial_alphabet=[chr(b) for b in range(256)],  # ← all 256 bytes
 )
-tok.train(["data/bpe_corpus.txt"], trainer=trainer)   # 注意第二个参数!
+tok.train(["data/bpe_corpus.txt"], trainer=trainer)   # note the arg!
 tok.decoder = decoders.ByteLevel()
 ```
 
-| | 旧 bpe_16k | 新 bpe_32k |
+| | Old bpe_16k | New bpe_32k |
 |---|---|---|
-| pre_tokenizer | 无 | ByteLevel:正则切段→字节化,空格=`Ġ` 一等公民 |
-| 字母表 | 语料采样的 9424 字符 | **全部 256 字节**,任何 UTF-8 都可编码 |
-| 未知字符 | unk,不可逆 | 逐字节兜底,`decode(encode(x)) == x` |
-| 词表 | 16384 | 32000(embedding 变大,词表成本可忽略) |
+| pre_tokenizer | none | ByteLevel: regex segmentation → byte-ify; space = `Ġ`, first-class |
+| alphabet | 9424 chars sampled from corpus | **all 256 bytes**; any UTF-8 encodable |
+| unknown chars | unk, irreversible | byte-wise fallback; `decode(encode(x)) == x` |
+| vocab | 16384 | 32000 (bigger embedding; vocab cost is negligible) |
 
-训练语料:train.txt 的前 286MB,BpeTrainer 10 秒跑完——
-词表统计收敛很快,不需要全量。
+Training corpus: the first 286MB of train.txt; BpeTrainer finished in 10
+seconds — vocabulary statistics converge fast; the full corpus isn't
+needed.
 
-## 实测效果
+## Measured results
 
 ```
 'Most children associate sand with one bucket.'
-  旧: 10 tok (bu|cket 拆开)    新: 8 tok (' bucket' 整词)
+  old: 10 tok (bu|cket split)    new: 8 tok (' bucket' whole word)
 
-语料 10MB:
-  旧  2,470,333 tok   4.048 字节/tok
-  新  2,185,972 tok   4.575 字节/tok   → 少 11.5%
+10MB of corpus:
+  old  2,470,333 tok   4.048 bytes/tok
+  new  2,185,972 tok   4.575 bytes/tok   → 11.5% fewer tokens
 
-'容器与渲染' (新词表): 逐字节兜底, roundtrip 精确还原 ✓
+'容器与渲染' (new vocab): byte-wise fallback, exact roundtrip ✓
 ```
 
-### API 踩坑
+### API traps
 
-- `tok.train(files)` 不传 trainer → 静默另起默认 BpeTrainer(vocab 30000)
-- `models.BPE()` 没有 `.pre_tokenizer` 属性——pre_tokenizer 属于 Tokenizer 本体
-- `BpeTrainer` 没有 `.train()` 方法(0.23.3)
+- `tok.train(files)` without a trainer → silently spawns a default
+  BpeTrainer (vocab 30000)
+- `models.BPE()` has no `.pre_tokenizer` — pre_tokenizer belongs to the
+  Tokenizer itself
+- `BpeTrainer` has no `.train()` method (0.23.3)
 
-## 重训对照:实验 C
+## The retrain experiment: C
 
-换词表 = 换语言,模型必须重训。设计:
+New tokenizer = new language; the model must be retrained. Design:
 
-| | 对照 B1(已有) | 实验 C(重训) |
+| | Control B1 (already done) | Experiment C (retrain) |
 |---|---|---|
-| 模型 | 110M (768/12/12) | 同 |
-| 语料 | train_A 9.5G ≈1 epoch | train.txt 3.1G,80k 步 ≈0.96 epoch |
-| 词表 | bpe_16k | bpe_32k |
-| 步数×batch | 287k × 8192 | 80k × 8192 |
+| Model | 110M (768/12/12) | same |
+| Corpus | train_A 9.5G ≈1 epoch | train.txt 3.1G, 80k steps ≈0.96 epoch |
+| Vocab | bpe_16k | bpe_32k |
+| Steps × batch | 287k × 8192 | 80k × 8192 |
 
-### 跨词表的公平度量:bits/byte
+### The fair cross-tokenizer metric: bits/byte
 
-不同词表的 val loss **不可直接比**(每 token 长度不同)。
-统一单位:每字节比特数 = `loss ÷ bytes_per_token`。
+Val loss across different tokenizers is **not directly comparable**
+(tokens of different lengths). Universal unit: bits per byte =
+`loss ÷ bytes_per_token`.
 
-B1 中间 checkpoint 用同一协议(eval.py, 32 batches)补测:
+B1's intermediate checkpoints, measured under the same protocol
+(eval.py, 32 batches):
 
-| 模型 | 步数 | val loss | bits/byte |
+| Model | Steps | Val loss | bits/byte |
 |---|---|---|---|
-| B1 旧词表 | 50k | 3.694 | 0.913 |
-| B1 旧词表 | 100k | 3.561 | 0.879 |
-| B1 旧词表 | 80k(插值) | ≈3.61 | 0.892 |
-| **ExpC 新词表** | **80k(终)** | **3.447** | **0.753** |
-| B1 旧词表 | 287k(终) | 3.039 | 0.751 |
+| B1 old vocab | 50k | 3.694 | 0.913 |
+| B1 old vocab | 100k | 3.561 | 0.879 |
+| B1 old vocab | 80k (interpolated) | ≈3.61 | 0.892 |
+| **ExpC new vocab** | **80k (final)** | **3.447** | **0.753** |
+| B1 old vocab | 287k (final) | 3.039 | 0.751 |
 
-结论两条:
+Two conclusions:
 
-1. **同样 80k 步**:0.892 → 0.753 bits/byte,**每字节少 15.6% 的比特**
-2. **同样最终质量**:ExpC 用 80k 步(655M tokens)就追平了 B1 287k 步
-   (2.35B tokens)的 bits/byte(0.753 vs 0.751)——**1/3.6 的计算量**
+1. **At the same 80k steps**: 0.892 → 0.753 bits/byte, **15.6% fewer
+   bits per byte** — pure tokenizer win
+2. **At the same final quality**: ExpC with 80k steps (655M tokens)
+   matched B1's 287k steps (2.35B tokens) on bits/byte (0.753 vs
+   0.751) — **1/3.6 of the compute**
 
 ```bash
 IDS_FILE=data/train.txt.ids32k N_LAYER=12 N_EMBD=768 N_HEAD=12 \
@@ -109,12 +123,16 @@ WARMUP=2000 VAL_EVERY=5000 SAVE_EVERY=20000 \
 python train.py data/train.txt data/bpe_32k.json ckpt_expC data/val.txt
 ```
 
-实际用时 587 分钟(9.8 小时, 18.7K tok/s),中途每 20k 步存 checkpoint。
+Actual wall time: 587 minutes (9.8 hours, 18.7K tok/s), with a
+checkpoint every 20k steps.
 
-## 这一站的教训
+## Lessons of this stage
 
-- **词表是从语料里长出来的**:语料的字符多样性直接吃掉词表预算,
-  0.001% 的污染可以在 36% 的词表里显形
-- **字节级兜底是免费保险**:256 字节字母表让 unk 这个概念消失,
-  roundtrip 精确——GPT-2 之后所有现代 LLM 都选了这条路
-- **换词表要换算单位**:bits/byte 才是跨词表的通用语言
+- **a vocabulary grows out of its corpus**: the corpus's character
+  diversity directly consumes vocabulary budget — 0.001% contamination
+  showed up in 36% of the vocabulary
+- **byte-level fallback is free insurance**: a 256-byte alphabet makes
+  the concept of unk disappear, roundtrips are exact — every modern LLM
+  since GPT-2 chose this path
+- **switching tokenizers means switching units**: bits/byte is the
+  lingua franca across vocabularies
