@@ -86,16 +86,21 @@ tok.decoder = decoders.ByteLevel()
 不同词表的 val loss **不可直接比**(每 token 长度不同)。
 统一单位:每字节比特数 = `loss ÷ bytes_per_token`。
 
-B1 中间 checkpoint 补测(插值出 80k 步对照点):
+B1 中间 checkpoint 用同一协议(eval.py, 32 batches)补测:
 
-| 旧词表 B1 | val loss | bits/byte |
-|---|---|---|
-| step 50k | 3.694 | 0.913 |
-| step 80k(插值) | ≈3.61 | 0.893 |
-| step 287k(终) | 3.039 | 0.751 |
+| 模型 | 步数 | val loss | bits/byte |
+|---|---|---|---|
+| B1 旧词表 | 50k | 3.694 | 0.913 |
+| B1 旧词表 | 100k | 3.561 | 0.879 |
+| B1 旧词表 | 80k(插值) | ≈3.61 | 0.892 |
+| **ExpC 新词表** | **80k(终)** | **3.447** | **0.753** |
+| B1 旧词表 | 287k(终) | 3.039 | 0.751 |
 
-新词表只要 val loss < 3.435 就已经在 bits/byte 上赢过 B1 同期;
-每 token 装 4.575 字节,同样 3.6 的 loss 意味着每字节少 11.5% 的比特。
+结论两条:
+
+1. **同样 80k 步**:0.892 → 0.753 bits/byte,**每字节少 15.6% 的比特**
+2. **同样最终质量**:ExpC 用 80k 步(655M tokens)就追平了 B1 287k 步
+   (2.35B tokens)的 bits/byte(0.753 vs 0.751)——**1/3.6 的计算量**
 
 ```bash
 IDS_FILE=data/train.txt.ids32k N_LAYER=12 N_EMBD=768 N_HEAD=12 \
@@ -104,7 +109,7 @@ WARMUP=2000 VAL_EVERY=5000 SAVE_EVERY=20000 \
 python train.py data/train.txt data/bpe_32k.json ckpt_expC data/val.txt
 ```
 
-(实验进行中,结果回来后补进这张表。)
+实际用时 587 分钟(9.8 小时, 18.7K tok/s),中途每 20k 步存 checkpoint。
 
 ## 这一站的教训
 
