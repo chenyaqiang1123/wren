@@ -1,6 +1,6 @@
 # 07 Inference & Deployment: Quantization, KV-cache, Streaming Detok, SSE Server
 
-> Scripts: `quantize_demo.py` `kvcache.py` `chat_server.py` `build_wordfreq.py`
+> Scripts: `wren/quantize_demo.py` `wren/kvcache.py` `wren/chat_server.py` `wren/data/build_wordfreq.py`
 > Deployment: launchd on `:8012`, OpenAI-compatible API serving a chat client
 >
 > 🌐 English | [简体中文](zh/07-inference.md)
@@ -68,11 +68,11 @@ model plugs into a chat client as a fully OpenAI-compatible backend.
 
 Old vocab dropped spaces + HF batch decode blindly re-inserted them →
 streaming output shattered into `'Con tain er'`. The fix (all inside
-`chat_server.py`):
+`wren/chat_server.py`):
 
 ### Word-frequency language model + dynamic programming
 
-`build_wordfreq.py` scans 400MB of training corpus → a Counter of 400k
+`wren/data/build_wordfreq.py` scans 400MB of training corpus → a Counter of 400k
 frequent words (1.65B instances). The decoder takes a run of pieces and
 DPs for the **optimal segmentation**: adjacent pieces that form a
 frequent word → glue; that are word fragments → keep apart; OOV outside

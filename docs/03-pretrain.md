@@ -1,13 +1,13 @@
 # 03 Pretraining: the MiniGPT Architecture and Training Loop
 
-> Scripts: `minigpt.py` (model) `train.py` (training loop)
+> Scripts: `wren/minigpt.py` (model) `wren/train.py` (training loop)
 > Artifact: `ckpt_expB/` — 110M params, 2.35B tokens, val loss 3.039
 >
 > 🌐 English | [简体中文](zh/03-pretrain.md)
 
 ## The model: a decoder-only Transformer
 
-`minigpt.py` is ~200 lines, a textbook GPT-family decoder:
+`wren/minigpt.py` is ~200 lines, a textbook GPT-family decoder:
 
 ```
 x (B,T) → token embedding + positional info via RoPE (inside attention)
@@ -37,7 +37,7 @@ fetch batch (random offsets, dig windows) → forward for loss
 → backward for gradients → clip (L2 norm > 1 rescale) → AdamW update → zero
 ```
 
-Hyperparameter intuition (all in `train.py` comments):
+Hyperparameter intuition (all in `wren/train.py` comments):
 
 - **lr**: step size; warmup ramps from 0 over a few hundred steps so the
   initial gradients don't wreck the weights; cosine decay to 10% of peak

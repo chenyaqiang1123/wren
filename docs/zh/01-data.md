@@ -1,6 +1,6 @@
 # 01 数据:从 parquet 分片到 9.5GB 干净语料
 
-> 关键脚本:`download_shards.py` `clean_data.py` `merge_dedup.py`
+> 关键脚本:`wren/data/download_shards.py` `wren/data/clean_data.py` `wren/data/merge_dedup.py`
 
 语料决定模型的天花板——模型架构的差距可以用规模换,数据的差距没有。
 这一站解决三个问题:**哪来的数据、怎么洗、怎么保证不重复**。
@@ -13,7 +13,7 @@ HuggingFace 从 96 个 CommonCrawl 快照里,用一个小分类器(以 Llama-3 7
 `edu_score`,我们只用高分段。
 
 ```bash
-.venv/bin/python download_shards.py   # 拉 parquet 分片
+.venv/bin/python  -m wren.data.download_shards   # 拉 parquet 分片
 ```
 
 ## 清洗:clean_data.py
@@ -34,7 +34,7 @@ HuggingFace 从 96 个 CommonCrawl 快照里,用一个小分类器(以 Llama-3 7
 分片内去重只管住了分片之间;合并所有干净分片时再做一层:
 
 ```bash
-.venv/bin/python merge_dedup.py data/train_A.txt data/clean_2016.txt data/clean_2022.txt
+.venv/bin/python  -m wren.data.merge_dedup data/train_A.txt data/clean_2016.txt data/clean_2022.txt
 ```
 
 对每篇文档(按 `\n\n\n` 切)做归一化后取 SHA1,全局字典判重。

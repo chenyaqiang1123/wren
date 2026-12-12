@@ -91,42 +91,72 @@ ckpt_sft_q4 (69MB)        launchd daemon :8012 ──► dsh chat client
 
 | Ch. | Content | Scripts |
 |---|---|---|
-| [01 Data](docs/01-data.md) | FineWeb-Edu download, cleaning, two-level dedup | `clean_data.py` `merge_dedup.py` |
-| [02 Tokenizer](docs/02-tokenizer.md) | BPE from scratch, the 16K vocab, its autopsy | `build_bpe32.py` |
-| [03 Pretraining](docs/03-pretrain.md) | MiniGPT architecture, training loop, scaling experiments | `minigpt.py` `train.py` |
-| [04 Evaluation](docs/04-eval.md) | val loss, probes, cross-experiment controls | `eval.py` `generate.py` |
-| [05 SFT](docs/05-sft.md) | chat template, loss masking, Dolly-15k | `prepare_sft_data.py` `sft.py` |
-| [06 LoRA](docs/06-lora.md) | low-rank adaptation; 1.06% ties full fine-tuning | `lora.py` |
-| [07 Inference](docs/07-inference.md) | quantization, KV-cache, streaming detok, SSE server | `quantize_demo.py` `kvcache.py` `chat_server.py` |
-| [08 Byte-level BPE](docs/08-byte-bpe.md) | vocabulary contamination, the GPT-2 recipe, retrain experiment | `build_bpe32.py` |
+| [01 Data](docs/01-data.md) | FineWeb-Edu download, cleaning, two-level dedup | `wren/data/clean_data.py` `wren/data/merge_dedup.py` |
+| [02 Tokenizer](docs/02-tokenizer.md) | BPE from scratch, the 16K vocab, its autopsy | `wren/data/build_bpe32.py` |
+| [03 Pretraining](docs/03-pretrain.md) | MiniGPT architecture, training loop, scaling experiments | `wren/minigpt.py` `wren/train.py` |
+| [04 Evaluation](docs/04-eval.md) | val loss, probes, cross-experiment controls | `wren/eval.py` `wren/generate.py` |
+| [05 SFT](docs/05-sft.md) | chat template, loss masking, Dolly-15k | `wren/data/prepare_sft_data.py` `wren/sft.py` |
+| [06 LoRA](docs/06-lora.md) | low-rank adaptation; 1.06% ties full fine-tuning | `wren/lora.py` |
+| [07 Inference](docs/07-inference.md) | quantization, KV-cache, streaming detok, SSE server | `wren/quantize_demo.py` `wren/kvcache.py` `wren/chat_server.py` |
+| [08 Byte-level BPE](docs/08-byte-bpe.md) | vocabulary contamination, the GPT-2 recipe, retrain experiment | `wren/data/build_bpe32.py` |
 
 中文版见 [docs/zh/](docs/zh/)。
+
+## Repository structure
+
+```
+├── wren/                  the Python package
+│   ├── minigpt.py         model architecture (the single core dependency)
+│   ├── train.py           pretraining loop
+│   ├── sft.py  lora.py    instruction fine-tuning, full vs low-rank
+│   ├── eval.py  generate.py   validation loss & probing / sampling
+│   ├── kvcache.py         incremental decode with KV cache
+│   ├── chat_server.py     OpenAI-compatible SSE server
+│   ├── quantize_demo.py   4/8-bit group quantization
+│   ├── makesmall.py       debug utility (shrink a config)
+│   └── data/              the data pipeline
+│       ├── download_shards.py   FineWeb-Edu fetch
+│       ├── clean_data.py        quality/garble filters + MinHash dedup
+│       ├── merge_dedup.py       global SHA1 exact dedup
+│       ├── build_bpe32.py       byte-level BPE trainer
+│       ├── build_wordfreq.py    word-frequency table for detok
+│       └── prepare_sft_data.py  Dolly-15k → masked training arrays
+├── scripts/               experiment drivers (shell)
+├── docs/  docs/zh/        the eight chapters, English + 中文
+├── README.md  README.zh-CN.md
+└── pyproject.toml
+```
+
+Everything runs as `python -m wren.<module>` from the repo root
+(`pip install -e .` also works).
 
 ## Quick start
 
 ```bash
 # Environment: Apple Silicon Mac, Python 3.11+
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/pip install -e .   # optional; -m works from repo root
 
 # 1. Data (needs ~45GB disk; parquet shards from HF)
-.venv/bin/python download_shards.py
-.venv/bin/python clean_data.py            # parquet → clean_*.txt
-.venv/bin/python merge_dedup.py data/train_A.txt data/clean_2016.txt data/clean_2022.txt
+.venv/bin/python  -m wren.data.download_shards
+.venv/bin/python  -m wren.data.clean_data            # parquet → clean_*.txt
+.venv/bin/python  -m wren.data.merge_dedup data/train_A.txt data/clean_2016.txt data/clean_2022.txt
 
 # 2. Tokenizer + pretraining
-.venv/bin/python train.py data/train_A.txt data/bpe_16k.json ckpt_expB data/val.txt
+.venv/bin/python  -m wren.train data/train_A.txt data/bpe_16k.json ckpt_expB data/val.txt
 #    env knobs: N_LAYER=12 N_EMBD=768 N_HEAD=12 STEPS=287000 BATCH_TOKENS=8192 ...
 
 # 3. Evaluation
-.venv/bin/python eval.py ckpt_expB data/bpe_16k.json data/val.txt
+.venv/bin/python  -m wren.eval ckpt_expB data/bpe_16k.json data/val.txt
 
 # 4. SFT (Dolly-15k) + LoRA
-.venv/bin/python prepare_sft_data.py
-.venv/bin/python sft.py  data/sft_train.npy ckpt_sft
-.venv/bin/python lora.py data/sft_train.npy ckpt_lora
+.venv/bin/python  -m wren.data.prepare_sft_data
+.venv/bin/python  -m wren.sft  data/sft_train.npy ckpt_sft
+.venv/bin/python  -m wren.lora data/sft_train.npy ckpt_lora
 
 # 5. Chat server (OpenAI-compatible SSE, :8012)
-.venv/bin/python chat_server.py ckpt_sft 8012
+.venv/bin/python  -m wren.chat_server ckpt_sft 8012
 curl http://127.0.0.1:8012/v1/chat/completions \
   -d '{"model":"minigpt-sft","messages":[{"role":"user","content":"What is a taco?"}],"stream":true}'
 ```

@@ -1,6 +1,6 @@
 # 05 SFT: From Completion Machine to Chat Assistant
 
-> Scripts: `prepare_sft_data.py` `sft.py`
+> Scripts: `wren/data/prepare_sft_data.py` `wren/sft.py`
 > Data: [Dolly-15k](https://github.com/databrickslabs/dolly), human-written instructions
 > Artifact: `ckpt_sft/` val loss 2.692
 >
@@ -72,7 +72,7 @@ Isomorphic to pretraining, with three differences:
    lr would wash away the pretrained weights
 
 ```bash
-.venv/bin/python sft.py data/sft_train.npy ckpt_sft
+.venv/bin/python  -m wren.sft data/sft_train.npy ckpt_sft
 # val 2.692 vs pretrain 3.039; trained in 10.8 minutes
 ```
 

@@ -10,9 +10,9 @@ import json, re, sys, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import mlx.core as mx
 import mlx.utils as mpu
-from minigpt import MiniGPT
+from wren.minigpt import MiniGPT
 from tokenizers import Tokenizer
-from kvcache import forward_kv
+from wren.kvcache import forward_kv
 
 # ---- 流式词典 detokenizer (阶段6d: 词边界重建) ------------------------------------
 # 问题链: 语料是 web 文本, 唯一字符 45% 是 CJK → BPE 字母表 9424 个单字符 (5931 汉字)
@@ -129,13 +129,6 @@ class StreamDetok:
             del self.pend[:cut]
         return "".join(s + (" " if s != "\n" else "") for s in out)
 
-CKPT = sys.argv[1] if len(sys.argv) > 1 else "ckpt_sft"
-PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 8012
-cfg = json.load(open(CKPT + "/config.json"))
-TOK = Tokenizer.from_file("data/bpe_16k.json")
-MODEL = MiniGPT(cfg["vocab_size"], cfg["n_embd"], cfg["n_head"], cfg["n_layer"], cfg["block_size"])
-MODEL.update(mpu.tree_unflatten(mx.load(CKPT + "/model.safetensors")))
-
 def build_prompt(messages):
     # 把多轮对话序列化成训练时见过的模板; 结尾停在 "### Response:\n" 等模型续写
     s = ""
@@ -242,5 +235,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
 
 if __name__ == "__main__":
+    CKPT = sys.argv[1] if len(sys.argv) > 1 else "ckpt_sft"
+    PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 8012
+    cfg = json.load(open(CKPT + "/config.json"))
+    TOK = Tokenizer.from_file("data/bpe_16k.json")
+    MODEL = MiniGPT(cfg["vocab_size"], cfg["n_embd"], cfg["n_head"], cfg["n_layer"], cfg["block_size"])
+    MODEL.update(mpu.tree_unflatten(mx.load(CKPT + "/model.safetensors")))
     print(f"serving {CKPT} on :{PORT}  (POST /v1/chat/completions)", flush=True)
     HTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

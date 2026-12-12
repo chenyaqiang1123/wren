@@ -1,6 +1,6 @@
 # 06 LoRA: 1.06% of the Parameters Ties Full Fine-tuning
 
-> Script: `lora.py`
+> Script: `wren/lora.py`
 > Artifact: `ckpt_lora/` — 1.180M trainable params, val loss 2.687
 >
 > 🌐 English | [简体中文](zh/06-lora.md)

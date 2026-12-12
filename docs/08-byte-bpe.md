@@ -1,6 +1,6 @@
 # 08 Byte-level BPE: A Vocabulary Rebirth and a Retrain Experiment
 
-> Script: `build_bpe32.py`
+> Script: `wren/data/build_bpe32.py`
 > Artifacts: `data/bpe_32k.json` + retrain experiment `ckpt_expC/`
 >
 > 🌐 English | [简体中文](zh/08-byte-bpe.md)
@@ -120,7 +120,7 @@ Two conclusions:
 IDS_FILE=data/train.txt.ids32k N_LAYER=12 N_EMBD=768 N_HEAD=12 \
 BATCH_TOKENS=8192 MICRO_BATCH=2048 LR=2e-3 STEPS=80000 \
 WARMUP=2000 VAL_EVERY=5000 SAVE_EVERY=20000 \
-python train.py data/train.txt data/bpe_32k.json ckpt_expC data/val.txt
+python  -m wren.train data/train.txt data/bpe_32k.json ckpt_expC data/val.txt
 ```
 
 Actual wall time: 587 minutes (9.8 hours, 18.7K tok/s), with a

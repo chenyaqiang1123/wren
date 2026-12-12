@@ -1,6 +1,6 @@
 # 04 Evaluation: val loss, probes and controls
 
-> Scripts: `eval.py` `generate.py`
+> Scripts: `wren/eval.py` `wren/generate.py`
 >
 > 🌐 English | [简体中文](zh/04-eval.md)
 

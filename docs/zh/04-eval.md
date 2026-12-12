@@ -1,6 +1,6 @@
 # 04 评估:val loss、探针与对照
 
-> 关键脚本:`eval.py` `generate.py`
+> 关键脚本:`wren/eval.py` `wren/generate.py`
 
 评估分三层,从硬到软:
 

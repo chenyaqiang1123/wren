@@ -1,11 +1,11 @@
 # 03 预训练:MiniGPT 架构与训练循环
 
-> 关键脚本:`minigpt.py`(模型) `train.py`(训练循环)
+> 关键脚本:`wren/minigpt.py`(模型) `wren/train.py`(训练循环)
 > 产物:`ckpt_expB/` 110M 参数,2.35B tokens,val loss 3.039
 
 ## 模型:decoder-only Transformer
 
-`minigpt.py` 约 200 行,一个标准 GPT 家族解码器:
+`wren/minigpt.py` 约 200 行,一个标准 GPT 家族解码器:
 
 ```
 x (B,T) → token embedding + position embedding(RoPE 旋转在 attention 内)
@@ -34,7 +34,7 @@ x (B,T) → token embedding + position embedding(RoPE 旋转在 attention 内)
 → 梯度裁剪(L2 范数 >1 缩放) → AdamW 更新 → 清零
 ```
 
-超参直觉(都写在 `train.py` 注释里):
+超参直觉(都写在 `wren/train.py` 注释里):
 
 - **lr**:每步迈多大;warmup 几百步从 0 爬升防初始梯度踩坏;
   cosine decay 降到峰值的 10% 精修

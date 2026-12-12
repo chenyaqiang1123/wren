@@ -1,6 +1,6 @@
 # 02 分词器:BPE 从零原理与 16K 词表
 
-> 关键脚本:`build_bpe32.py`(字节级版见 [08 章](08-byte-bpe.md))
+> 关键脚本:`wren/data/build_bpe32.py`(字节级版见 [08 章](08-byte-bpe.md))
 > 产物:`data/bpe_16k.json`
 
 ## 为什么需要分词器
@@ -65,7 +65,7 @@ tok.encode("Container To Render")
 
 - 流式拿到每个 piece,用**词频语言模型 + 动态规划**决定哪些相邻
   piece 该粘回去:`"Con"+"tain"+"er"` 拼成词概率高就粘
-- 词频表来自语料本身:`build_wordfreq.py` 扫 400MB 训练语料得到
+- 词频表来自语料本身:`wren/data/build_wordfreq.py` 扫 400MB 训练语料得到
   40 万高频词的 Counter(16.5 亿词次)
 - 五道闸门防误粘:功能词保护、数字规则、开括号例外、标点只向左粘……
 

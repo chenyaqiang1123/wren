@@ -6,13 +6,13 @@ cd "$(dirname "$0")"
 PY=.venv/bin/python
 
 echo "== 1. 清洗 2016 分片 =="
-$PY clean_data.py data/shards/ms/shard_2016.parquet data/clean_2016.txt
+$PY -m wren.data.clean_data data/shards/ms/shard_2016.parquet data/clean_2016.txt
 
 echo "== 2. 清洗 2022 分片 =="
-$PY clean_data.py data/shards/ms/shard_2022.parquet data/clean_2022.txt
+$PY -m wren.data.clean_data data/shards/ms/shard_2022.parquet data/clean_2022.txt
 
 echo "== 3. 全局去重合并 (train.txt + 2016 + 2022) =="
-$PY merge_dedup.py data/train_A.txt data/train.txt data/clean_2016.txt data/clean_2022.txt
+$PY -m wren.data.merge_dedup data/train_A.txt data/train.txt data/clean_2016.txt data/clean_2022.txt
 
 echo "== 4. 统计 token 数 (用 16k BPE 抽样估算) =="
 $PY - <<'EOF'

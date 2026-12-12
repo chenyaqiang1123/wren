@@ -4,7 +4,7 @@
 # top_k: 每步只在概率最高的 k 个候选里采样, 砍掉长尾乱码来源
 import sys
 import mlx.core as mx
-from minigpt import MiniGPT
+from wren.minigpt import MiniGPT
 from tokenizers import Tokenizer
 
 def generate(model, tok, prompt, max_new=200, temperature=0.8, top_k=40, seed=0):

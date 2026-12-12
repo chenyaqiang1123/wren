@@ -9,7 +9,7 @@
 import sys, os, math, json
 import mlx.core as mx
 import numpy as np
-from minigpt import MiniGPT
+from wren.minigpt import MiniGPT
 from tokenizers import Tokenizer
 
 def load_model(ckpt_dir, tok_file):

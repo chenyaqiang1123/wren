@@ -1,6 +1,6 @@
 # 05 SFT:从"续写机器"到"对话助手"
 
-> 关键脚本:`prepare_sft_data.py` `sft.py`
+> 关键脚本:`wren/data/prepare_sft_data.py` `wren/sft.py`
 > 数据:[Dolly-15k](https://github.com/databrickslabs/dolly) 人工指令集
 > 产物:`ckpt_sft/` val loss 2.692
 
@@ -65,7 +65,7 @@ dolly_triples.json (15k 条, 11 类任务)
    大 lr 会把预训练权重冲垮
 
 ```bash
-.venv/bin/python sft.py data/sft_train.npy ckpt_sft
+.venv/bin/python  -m wren.sft data/sft_train.npy ckpt_sft
 # val 2.692 vs 预训练 3.039; 10.8 分钟训完
 ```
 

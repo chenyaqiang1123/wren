@@ -1,6 +1,6 @@
 # 08 字节级 BPE:词表重生与重训对照
 
-> 关键脚本:`build_bpe32.py`
+> 关键脚本:`wren/data/build_bpe32.py`
 > 产物:`data/bpe_32k.json` + 重训实验 `ckpt_expC/`
 
 ## 病理:0.001% 的中文吃掉了 36% 的词表
@@ -106,7 +106,7 @@ B1 中间 checkpoint 用同一协议(eval.py, 32 batches)补测:
 IDS_FILE=data/train.txt.ids32k N_LAYER=12 N_EMBD=768 N_HEAD=12 \
 BATCH_TOKENS=8192 MICRO_BATCH=2048 LR=2e-3 STEPS=80000 \
 WARMUP=2000 VAL_EVERY=5000 SAVE_EVERY=20000 \
-python train.py data/train.txt data/bpe_32k.json ckpt_expC data/val.txt
+python  -m wren.train data/train.txt data/bpe_32k.json ckpt_expC data/val.txt
 ```
 
 实际用时 587 分钟(9.8 小时, 18.7K tok/s),中途每 20k 步存 checkpoint。

@@ -9,7 +9,7 @@ import numpy as np
 import mlx.core as mx
 import mlx.nn as nn
 import mlx.utils as mpu
-from minigpt import MiniGPT
+from wren.minigpt import MiniGPT
 from tokenizers import Tokenizer
 
 def masked_ce(model, x, y, m):

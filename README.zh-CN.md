@@ -86,42 +86,71 @@ ckpt_sft_q4 (69MB)        launchd 常驻 :8012 ──► dsh 聊天客户端
 
 | 章 | 内容 | 关键脚本 |
 |---|---|---|
-| [01 数据](docs/zh/01-data.md) | FineWeb-Edu 下载、质量清洗、两级去重 | `clean_data.py` `merge_dedup.py` |
-| [02 分词器](docs/zh/02-tokenizer.md) | BPE 从零原理、16K 词表、后来的病理解剖 | `build_bpe32.py` |
-| [03 预训练](docs/zh/03-pretrain.md) | MiniGPT 架构、训练循环、数据/规模缩放实验 | `minigpt.py` `train.py` |
-| [04 评估](docs/zh/04-eval.md) | val loss、探针续写、跨实验对照 | `eval.py` `generate.py` |
-| [05 SFT](docs/zh/05-sft.md) | chat template、loss masking、Dolly-15k | `prepare_sft_data.py` `sft.py` |
-| [06 LoRA](docs/zh/06-lora.md) | 低秩适配原理、1.06% 参数打平全参 | `lora.py` |
-| [07 推理与部署](docs/zh/07-inference.md) | 量化、KV-cache、流式 detok、SSE 服务器 | `quantize_demo.py` `kvcache.py` `chat_server.py` |
-| [08 字节级 BPE](docs/zh/08-byte-bpe.md) | 词表污染病理、GPT-2 方案、重训对照实验 | `build_bpe32.py` |
+| [01 数据](docs/zh/01-data.md) | FineWeb-Edu 下载、质量清洗、两级去重 | `wren/data/clean_data.py` `wren/data/merge_dedup.py` |
+| [02 分词器](docs/zh/02-tokenizer.md) | BPE 从零原理、16K 词表、后来的病理解剖 | `wren/data/build_bpe32.py` |
+| [03 预训练](docs/zh/03-pretrain.md) | MiniGPT 架构、训练循环、数据/规模缩放实验 | `wren/minigpt.py` `wren/train.py` |
+| [04 评估](docs/zh/04-eval.md) | val loss、探针续写、跨实验对照 | `wren/eval.py` `wren/generate.py` |
+| [05 SFT](docs/zh/05-sft.md) | chat template、loss masking、Dolly-15k | `wren/data/prepare_sft_data.py` `wren/sft.py` |
+| [06 LoRA](docs/zh/06-lora.md) | 低秩适配原理、1.06% 参数打平全参 | `wren/lora.py` |
+| [07 推理与部署](docs/zh/07-inference.md) | 量化、KV-cache、流式 detok、SSE 服务器 | `wren/quantize_demo.py` `wren/kvcache.py` `wren/chat_server.py` |
+| [08 字节级 BPE](docs/zh/08-byte-bpe.md) | 词表污染病理、GPT-2 方案、重训对照实验 | `wren/data/build_bpe32.py` |
 
 英文版章节见 [docs/](docs/),两版同构;主 README 为 [English](README.md)。
+
+## 仓库结构
+
+```
+├── wren/                  Python 包
+│   ├── minigpt.py         模型架构(唯一被全员依赖的核心)
+│   ├── train.py           预训练循环
+│   ├── sft.py  lora.py    指令微调:全参与低秩
+│   ├── eval.py  generate.py   验证 loss 与探针 / 采样
+│   ├── kvcache.py         KV-cache 增量解码
+│   ├── chat_server.py     OpenAI 兼容 SSE 服务器
+│   ├── quantize_demo.py   4/8-bit 分组量化
+│   ├── makesmall.py       调试工具(缩配置)
+│   └── data/              数据管线
+│       ├── download_shards.py   FineWeb-Edu 拉取
+│       ├── clean_data.py        质量/乱码过滤 + MinHash 去重
+│       ├── merge_dedup.py       全局 SHA1 精确去重
+│       ├── build_bpe32.py       字节级 BPE 训练器
+│       ├── build_wordfreq.py    detok 词频表
+│       └── prepare_sft_data.py  Dolly-15k → 带 mask 训练数组
+├── scripts/               实验驱动(shell)
+├── docs/  docs/zh/        八章教程,英文 + 中文
+├── README.md  README.zh-CN.md
+└── pyproject.toml
+```
+
+一切都在仓库根目录以 `python -m wren.<模块>` 运行(`pip install -e .` 亦可)。
 
 ## 快速开始
 
 ```bash
 # 环境: Apple Silicon Mac, Python 3.11+
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/pip install -e .   # optional; -m works from repo root
 
 # 1. 数据 (需要 ~45GB 磁盘; parquet 分片从 HF 下载)
-.venv/bin/python download_shards.py
-.venv/bin/python clean_data.py            # parquet → clean_*.txt
-.venv/bin/python merge_dedup.py data/train_A.txt data/clean_2016.txt data/clean_2022.txt
+.venv/bin/python  -m wren.data.download_shards
+.venv/bin/python  -m wren.data.clean_data            # parquet → clean_*.txt
+.venv/bin/python  -m wren.data.merge_dedup data/train_A.txt data/clean_2016.txt data/clean_2022.txt
 
 # 2. 分词器 + 预训练
-.venv/bin/python train.py data/train_A.txt data/bpe_16k.json ckpt_expB data/val.txt
+.venv/bin/python  -m wren.train data/train_A.txt data/bpe_16k.json ckpt_expB data/val.txt
 #    环境变量: N_LAYER=12 N_EMBD=768 N_HEAD=12 STEPS=287000 BATCH_TOKENS=8192 ...
 
 # 3. 评估
-.venv/bin/python eval.py ckpt_expB data/bpe_16k.json data/val.txt
+.venv/bin/python  -m wren.eval ckpt_expB data/bpe_16k.json data/val.txt
 
 # 4. SFT (Dolly-15k) + LoRA
-.venv/bin/python prepare_sft_data.py
-.venv/bin/python sft.py  data/sft_train.npy ckpt_sft
-.venv/bin/python lora.py data/sft_train.npy ckpt_lora
+.venv/bin/python  -m wren.data.prepare_sft_data
+.venv/bin/python  -m wren.sft  data/sft_train.npy ckpt_sft
+.venv/bin/python  -m wren.lora data/sft_train.npy ckpt_lora
 
 # 5. 聊天服务器 (OpenAI 兼容 SSE, :8012)
-.venv/bin/python chat_server.py ckpt_sft 8012
+.venv/bin/python  -m wren.chat_server ckpt_sft 8012
 curl http://127.0.0.1:8012/v1/chat/completions \
   -d '{"model":"minigpt-sft","messages":[{"role":"user","content":"What is a taco?"}],"stream":true}'
 ```

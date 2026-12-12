@@ -1,6 +1,6 @@
 # 01 Data: From Parquet Shards to 9.5GB of Clean Corpus
 
-> Scripts: `download_shards.py` `clean_data.py` `merge_dedup.py`
+> Scripts: `wren/data/download_shards.py` `wren/data/clean_data.py` `wren/data/merge_dedup.py`
 >
 > 🌐 English | [简体中文](zh/01-data.md)
 
@@ -16,7 +16,7 @@ by a small classifier trained on Llama-3 70B quality grades. Every shard
 ships with an `edu_score`; we keep only the high band.
 
 ```bash
-.venv/bin/python download_shards.py   # fetch parquet shards
+.venv/bin/python  -m wren.data.download_shards   # fetch parquet shards
 ```
 
 ## Cleaning: clean_data.py
@@ -42,7 +42,7 @@ release syndicated across 50 sites — different words, same content).
 In-shard dedup only covers one shard. When merging all clean shards:
 
 ```bash
-.venv/bin/python merge_dedup.py data/train_A.txt data/clean_2016.txt data/clean_2022.txt
+.venv/bin/python  -m wren.data.merge_dedup data/train_A.txt data/clean_2016.txt data/clean_2022.txt
 ```
 
 Each document (split on `\n\n\n`) is normalized and SHA1-hashed against a

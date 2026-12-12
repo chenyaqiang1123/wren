@@ -1,5 +1,5 @@
 # 数据与权重 (数十 GB, 全部可从脚本重建)
-data/
+/data/
 ckpt_*/
 *.ids
 *.ids.meta

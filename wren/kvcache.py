@@ -11,7 +11,7 @@ import sys, time, json
 import numpy as np
 import mlx.core as mx
 import mlx.utils as mpu
-from minigpt import MiniGPT
+from wren.minigpt import MiniGPT
 from tokenizers import Tokenizer
 
 def rope_offset(x, inv_freq, pos0):
@@ -84,7 +84,7 @@ def main():
     prompt = "Once upon a time,"
 
     # ① 无 cache (generate.py 的方式): 每步重算全序列
-    from generate import generate
+    from wren.generate import generate
     t0 = time.time(); out_old = generate(model, tok, prompt, max_new=n_gen); t_old = time.time() - t0
     # ② KV cache: prefill 后每步 1 token
     t0 = time.time(); out_new = generate_kv(model, tok, prompt, max_new=n_gen, progress=n_gen // 4); t_new = time.time() - t0

@@ -1,6 +1,6 @@
 # 07 推理与部署:量化、KV-cache、流式 detok、SSE 服务器
 
-> 关键脚本:`quantize_demo.py` `kvcache.py` `chat_server.py` `build_wordfreq.py`
+> 关键脚本:`wren/quantize_demo.py` `wren/kvcache.py` `wren/chat_server.py` `wren/data/build_wordfreq.py`
 > 部署:launchd 常驻 `:8012`,OpenAI 兼容接口挂进 dsh 聊天客户端
 
 训练完只是有了权重。这一站把 110M 模型变成一个**能聊天的服务**:
@@ -57,11 +57,11 @@ launchd 常驻(`com.minigpt.chatserver`),dsh 侧在 `cordis.patch.yml`
 ## 最大的坑:流式 detokenizer
 
 旧词表丢空格 + HF batch decode 盲插空格 → 流式输出碎成
-`'Con tain er'`。修复(全在 `chat_server.py` 里):
+`'Con tain er'`。修复(全在 `wren/chat_server.py` 里):
 
 ### 词频语言模型 + 动态规划
 
-`build_wordfreq.py` 扫 400MB 训练语料 → 40 万高频词 Counter(16.5 亿词次)。
+`wren/data/build_wordfreq.py` 扫 400MB 训练语料 → 40 万高频词 Counter(16.5 亿词次)。
 解码时拿一段连续 piece,DP 求**最优切分**:相邻 piece 拼起来是高频词
 → 粘;是单词碎片 → 保持;OOV 且不在词表 → 加空格隔开。
 

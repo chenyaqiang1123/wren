@@ -12,7 +12,7 @@ import mlx.optimizers as optim
 import mlx.nn as nn
 import mlx.utils as mpu
 import mlx.nn.utils as nn_utils
-from minigpt import MiniGPT
+from wren.minigpt import MiniGPT
 from tokenizers import Tokenizer
 
 def get_lr(step, lr_peak, warmup, total, min_ratio=0.1):

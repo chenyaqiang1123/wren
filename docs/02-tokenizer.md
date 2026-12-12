@@ -1,6 +1,6 @@
 # 02 Tokenizer: BPE from First Principles and a 16K Vocabulary
 
-> Script: `build_bpe32.py` (byte-level version in [08](08-byte-bpe.md))
+> Script: `wren/data/build_bpe32.py` (byte-level version in [08](08-byte-bpe.md))
 > Artifact: `data/bpe_16k.json`
 >
 > 🌐 English | [简体中文](zh/02-tokenizer.md)
@@ -73,12 +73,12 @@ The heart of the case, revealed below.
 
 Instead of retraining, patch the decode side: HF batch decode turns
 `['Con','tain','er']` into `"Con tain er"`. The fix (inside
-`chat_server.py`, chapter [07](07-inference.md)):
+`wren/chat_server.py`, chapter [07](07-inference.md)):
 
 - stream each piece and use a **word-frequency language model + dynamic
   programming** to decide which adjacent pieces glue back together:
   `"Con"+"tain"+"er"` is high-probability as one word → glue
-- the frequency table comes from the corpus itself: `build_wordfreq.py`
+- the frequency table comes from the corpus itself: `wren/data/build_wordfreq.py`
   scans 400MB of training text into a Counter of 400k frequent words
   (1.65B word instances)
 - five gates against bad glues: function-word protection, number rules,
