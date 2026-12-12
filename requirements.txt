@@ -1,0 +1,6 @@
+mlx>=0.32
+mlx-lm>=0.32
+tokenizers>=0.20
+numpy>=2.0
+datasets>=3.0
+pyarrow>=15

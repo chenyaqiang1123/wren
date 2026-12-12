@@ -1,0 +1,22 @@
+# 数据与权重 (数十 GB, 全部可从脚本重建)
+data/
+ckpt_*/
+*.ids
+*.ids.meta
+*.npy
+*.pkl
+*.parquet
+shards/
+
+# 环境与日志
+.venv/
+__pycache__/
+*.pyc
+*.log
+nohup.out
+.mindmaps/
+.DS_Store
+# 运行残留
+.hf_home/
+*.out
+reqlog.jsonl
