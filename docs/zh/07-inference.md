@@ -87,3 +87,24 @@ launchd 常驻(`com.minigpt.chatserver`),dsh 侧在 `cordis.patch.yml`
 - **detok 是推理栈里最被低估的部分**:训练时没人看它,上线后第一眼就看到它
 - **静默错误最贵**:int32 溢出、batch decode 插空格——都不报错,只让输出变丑
 - 修 token 器的病要换词表(08 章),但 detok 手术让旧词表**先活了下来**
+## 尾声:字节级词表时代,手术刀退役
+
+08 章的 bpe_32k 是 GPT-2 式字节级词表:token 字符串用 Unicode 字符
+承载**原始字节**(如 `Ġ`=空格、`ð`=0xF0)。旧 detok 的两个前提都不再成立:
+
+- 空格不再丢失(字节级重建,`Ġ` 就是空格本身)→ wordfreq DP 无用武之地
+- 但多了新坑:`tok.decoder.decode()` 把 token 字符串按 UTF-8 拼回去,
+  **被拆开的半个多字节字符会变成 U+FFFD** —— 字节悄悄丢了
+
+修复两步(见 `chat_server.py`):
+
+1. **`piece_to_bytes`**:GPT-2 `bytes_to_unicode` 的逆表,token id → 原文
+   真实字节,不走 decoder,零损耗
+2. **`ByteStreamDetok`**:Python stdlib 增量 UTF-8 解码器,半个字符自动
+   攒在解码器内部等下一口,flush() 收尾——40 行取代 300 行 DP 手术
+
+按词表大小自动选路(`DETOK=auto|bytes|wordfreq`),16k 旧词表仍走手术刀。
+
+顺带记录一个词表 quirk:前 256 项裸 `chr(b)` 与 `bytes_to_unicode` 字符
+不一致,96 个非打印字节(tab、控制符)的单字节 token 在词表里不可达,
+encode 时静默丢弃——web 语料影响可忽略,但要知道它存在。

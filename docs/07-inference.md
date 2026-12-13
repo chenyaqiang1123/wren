@@ -111,3 +111,30 @@ conservative:
 - patching a sick tokenizer buys time; **curing** it means a new
   vocabulary (chapter 08) — but the detok surgery let the old vocabulary
   survive long enough to prove the point
+## Epilogue: the byte-level era retires the scalpel
+
+The bpe_32k vocabulary from stage 08 is GPT-2-style byte-level: token
+strings carry **raw bytes** as Unicode chars (`Ġ` = space, `ð` = 0xF0).
+Neither premise of the old detok survives:
+
+- Spaces are never lost (`Ġ` *is* the space) → the wordfreq DP has nothing to fix
+- But a new trap appears: `tok.decoder.decode()` reassembles token strings
+  as UTF-8, and a **split multi-byte character silently becomes U+FFFD** —
+  bytes lost without an error
+
+The fix (see `chat_server.py`), in two moves:
+
+1. **`piece_to_bytes`**: invert GPT-2's `bytes_to_unicode` map, token id →
+   the real bytes it stands for, bypassing the decoder entirely — lossless
+2. **`ByteStreamDetok`**: Python's stdlib incremental UTF-8 decoder holds a
+   partial character internally until the next piece arrives, flush() to
+   finish — 40 lines replacing 300 lines of DP surgery
+
+Routing is automatic by vocab size (`DETOK=auto|bytes|wordfreq`); the 16k
+vocab still goes through the scalpel.
+
+One quirk worth knowing: the first 256 vocab entries were built with bare
+`chr(b)`, which disagrees with `bytes_to_unicode` for 96 non-printable
+bytes (tab, control chars) — their single-byte tokens are unreachable in
+the vocab and get dropped at encode time. Negligible on web text, but it
+exists, and now it's written down.

@@ -91,3 +91,20 @@ pretraining**. 110M parameters over 3 epochs on this risks a narrow
 generalization boundary: ask something outside the template (a long
 conversation without Response turns) and behavior drifts. This motivates
 both chapter 06's LoRA and the "expand data to 50–100K" backlog item.
+## Epilogue: the same recipe on the 32k vocabulary
+
+After stage 08 retrained the tokenizer, Dolly was re-encoded with
+`bpe_32k.json` (`TOK_FILE` + `SFT_OUT` env vars, output in `data/sft32k/`)
+and fine-tuned from `ckpt_expC`:
+
+| | full SFT | LoRA r=8 |
+|---|---|---|
+| val CE | 3.0435 | **3.0403** |
+| bits/byte | 0.669 | 0.668 |
+| wall time | 18.9 min | 7.7 min |
+
+The 32k-vocab CE is **not comparable** to the old 2.692 — different tokens
+carry different information. Convert to bits/byte (÷ bytes/token on val):
+old 4.05 → 0.665, new 4.51 → 0.669. The byte-level vocabulary costs
+nothing at SFT, and eats the same Dolly in 2.81M tokens instead of 2.96M.
+LoRA beat full fine-tuning for the third time — same script as the 16k era.
