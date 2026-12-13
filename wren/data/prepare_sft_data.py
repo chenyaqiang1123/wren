@@ -71,6 +71,7 @@ def main():
     t_toks, t_mask, lp, lr_ = pack(train_idx)
     v_toks, v_mask, lvp, lvr = pack(val_idx)
 
+    os.makedirs(OUT, exist_ok=True)   # SFT_OUT 指到不存在的目录 (如 data/sft32k) 时 np.save 直接 FileNotFoundError
     np.save(f"{OUT}/sft_train.npy", t_toks)
     np.save(f"{OUT}/sft_train_mask.npy", t_mask)
     np.save(f"{OUT}/sft_val.npy", v_toks)

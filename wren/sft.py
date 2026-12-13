@@ -13,6 +13,7 @@ import mlx.nn as nn
 import mlx.utils as mpu
 import mlx.nn.utils as nn_utils
 from wren.minigpt import MiniGPT
+from wren.train import drop_frozen   # 冻结 RoPE inv_freq, 与预训练同一处修 (见 wren/train.py)
 from tokenizers import Tokenizer
 
 def get_lr(step, lr_peak, warmup, total, min_ratio=0.1):
@@ -120,7 +121,8 @@ def main():
         gn = float(mx.sqrt(sum(float(mx.sum(g * g)) for _, g in mpu.tree_flatten(grads_acc))))
         if gn > 1.0:
             grads_acc = mpu.tree_map(lambda g: g / gn if hasattr(g, "shape") else g, grads_acc)
-        opt.update(model.state, grads_acc)
+        opt.update(model.state, drop_frozen(grads_acc))   # 冻结 RoPE inv_freq
+
         mx.eval(model.state)
         if step % 10 == 0 or step == 1:
             elapsed = time.time() - t0

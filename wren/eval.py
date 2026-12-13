@@ -80,6 +80,16 @@ def probe(model, tok, prompt, max_new=48, temperature=0.8, top_k=40, seed=0):
         cur = mx.concat([cur, nxt.reshape(1, 1)], axis=1)
     return tok.decode(cur[0].tolist())
 
+def bits_per_byte(ce_nats, tok, val_file):
+    """val CE (nats/token) → bits/byte。loss ÷ ln2 = bits/token, 再 ÷ 该词表在真实文本
+    上的 tokens/byte。之前 bits/byte 全靠手算 (文档里 0.751/0.753 实际是 nats/byte,
+    差 ln2=1.4427 倍), 现在直接算出来, 跨词表比较不再依赖手算常数。"""
+    with open(val_file, encoding="utf-8") as f:
+        sample = f.read(2_000_000)
+    n_tok = len(tok.encode(sample, add_special_tokens=False).ids)
+    n_bytes = len(sample.encode("utf-8"))
+    return ce_nats / math.log(2) * n_tok / n_bytes
+
 def main():
     ckpt_dir = sys.argv[1]
     tok_file = sys.argv[2]
@@ -90,7 +100,8 @@ def main():
 
     if val_file and os.path.exists(val_file):
         loss, ppl = val_ppl(model, tok, val_file)
-        print(f"[A] 验证集: loss={loss:.3f}  ppl={ppl:.1f}\n")
+        bpb = bits_per_byte(loss, tok, val_file)
+        print(f"[A] 验证集: loss={loss:.3f}  ppl={ppl:.1f}  = {loss*1.4427:.3f} bits/tok = {bpb:.4f} bits/byte\n")
 
     print("[B] 探针续写 (temperature=0.8, top_k=40):")
     for name, prompt in PROBES:

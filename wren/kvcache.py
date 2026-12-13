@@ -6,7 +6,9 @@
 #       ③ Q 对全部 cache 做 attention。每步成本 O(1) (与已生成长度无关, 除了 attention 读 cache)
 # 两个易错点 (本文件都处理了):
 #   ① RoPE 位置: apply_rope 假设从 0 开始; 增量解码时新 token 的绝对位置是 t, 不能每步都从 0 转
-#   ② causal mask: prefill 时需要下三角 mask; 增量解码时 cache 里全是"过去", 新 token 全可见 → 无需 mask
+#   ② causal mask: 逐 token 解码 (T_new==1) 时 cache 全是"过去", 无需 mask;
+#      但 prefill 一次进 T_new>1 个 token 时, 新 token 之间也要下三角 mask ——
+#      "cache 全是过去" 只对 T_new==1 成立, 这是 2026-06 审计抓出的 P0
 import sys, time, json
 import numpy as np
 import mlx.core as mx
@@ -40,7 +42,16 @@ def forward_kv(model, x, pos0, cache):
             cache[i] = (mx.concat([cache[i][0], k], axis=2), mx.concat([cache[i][1], v], axis=2))
         K, V = cache[i]
         att = (q @ mx.transpose(K, (0, 1, 3, 2))) / math.sqrt(blk.attn.head_dim)  # (B,H,T,T_kv)
-        att = mx.softmax(att, axis=-1)   # 无需 mask: cache 全是过去+当前
+        T_new, T_kv = q.shape[2], K.shape[2]
+        if T_new > 1:
+            # prefill 一次进 T_new 个 token: 第 k 个新 token 只能看 cache(全过去) + 前 k 个新
+            # token → 新增部分要下三角 mask。逐 token 解码 T_new==1 时整段 cache 都是过去,
+            # 无需 mask —— 之前这里对 prefill 也省略 mask, 新 token 能看见"未来",
+            # prefill 的 logits 全错 (generate_kv 首 token 质量崩坏 / chat 与 eval 不一致)。
+            qpos = mx.arange(T_kv - T_new, T_kv)[:, None]   # 新 token 在 T_kv 里的绝对位置
+            kpos = mx.arange(T_kv)[None, :]
+            att = mx.where(kpos <= qpos, att, mx.finfo(att.dtype).min)
+        att = mx.softmax(att, axis=-1)
         y = att @ V
         y = mx.transpose(y, (0, 2, 1, 3)).reshape(B, T, C)
         x = x + blk.attn.proj(y)
@@ -51,6 +62,7 @@ def generate_kv(model, tok, prompt, max_new=200, temperature=0.8, top_k=40, seed
                 progress=None):
     """prefill (整条 prompt 一次算完, 填 cache) → 逐步解码 (每步只喂 1 个 token)"""
     ids = tok.encode(prompt).ids
+    out = list(ids)
     key = mx.random.key(seed)
     cache = [None] * len(model.blocks)
     cur = mx.array([ids])                      # (1, T_prompt)
@@ -69,16 +81,20 @@ def generate_kv(model, tok, prompt, max_new=200, temperature=0.8, top_k=40, seed
             print(f"    {i+1:4d} tokens  {1000*(time.time()-t0)/(i+1):.1f} ms/token", flush=True)
             t0 = time.time()
         cur = mx.array([[int(nxt[0])]])
+        out.append(int(cur[0, 0]))   # cur 每步被重置成 1 个 token, 必须自己攒完整序列
         logits = forward_kv(model, cur, pos, cache)
         pos += 1
     mx.eval(logits)
-    return tok.decode(cur[0].tolist() + [int(nxt[0])] if max_new else cur[0].tolist())
+    return tok.decode(out)
 
 def main():
     ckpt = sys.argv[1] if len(sys.argv) > 1 else "ckpt_sft"
     n_gen = int(sys.argv[2]) if len(sys.argv) > 2 else 512
     cfg = json.load(open(ckpt + "/config.json"))
-    tok = Tokenizer.from_file("data/bpe_16k.json")
+    # 之前写死 bpe_16k —— 32k checkpoint 用它 detok 全是乱码。按 vocab 自动选, argv[3] 可覆盖
+    tok_file = sys.argv[3] if len(sys.argv) > 3 else (
+        "data/bpe_32k.json" if cfg["vocab_size"] > 16384 else "data/bpe_16k.json")
+    tok = Tokenizer.from_file(tok_file)
     model = MiniGPT(cfg["vocab_size"], cfg["n_embd"], cfg["n_head"], cfg["n_layer"], cfg["block_size"])
     model.update(mpu.tree_unflatten(mx.load(ckpt + "/model.safetensors")))
     prompt = "Once upon a time,"
