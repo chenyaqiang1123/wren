@@ -18,13 +18,15 @@ def val_ppl(model, tok, val_file, max_batches=32, block=512):
 - 和训练曲线对照:train 一直降、val 回升 = 过拟合
 
 **跨词表比较的坑**:不同分词器的 loss 单位不同(每个 token 不一样长)!
-统一度量是 **bits/byte = loss ÷ bytes_per_token**:
+统一度量是 **bits/byte = loss ÷ ln2 ÷ bytes_per_token**(loss 是 nats;eval.py
+里做了 ln2 换算——旧版表格漏了这一步,把 nats/byte 标成了 bits/byte,×1.4427
+修正数值,排名不变):
 
 | 模型 | val loss | bytes/tok | bits/byte |
 |---|---|---|---|
-| B1 旧词表 287k 步 | 3.039 | 4.048 | 0.751 |
-| B1 @ step 100k | 3.561 | 4.048 | 0.879 |
-| B1 @ step 50k | 3.694 | 4.048 | 0.913 |
+| B1 旧词表 287k 步 | 3.039 | 4.048 | 1.083 |
+| B1 @ step 100k | 3.561 | 4.048 | 1.268 |
+| B1 @ step 50k | 3.694 | 4.048 | 1.317 |
 
 这张表是 [08 章](08-byte-bpe.md)重训实验的对照组。
 

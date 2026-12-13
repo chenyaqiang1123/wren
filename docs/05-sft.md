@@ -100,11 +100,11 @@ and fine-tuned from `ckpt_expC`:
 | | full SFT | LoRA r=8 |
 |---|---|---|
 | val CE | 3.0435 | **3.0403** |
-| bits/byte | 0.669 | 0.668 |
+| bits/byte | 0.965 | 0.964 |
 | wall time | 18.9 min | 7.7 min |
 
 The 32k-vocab CE is **not comparable** to the old 2.692 — different tokens
-carry different information. Convert to bits/byte (÷ bytes/token on val):
-old 4.05 → 0.665, new 4.51 → 0.669. The byte-level vocabulary costs
+carry different information. Convert to bits/byte (÷ ln2 ÷ bytes/token on val):
+old 4.05 → 0.959, new 4.51 → 0.965. The byte-level vocabulary costs
 nothing at SFT, and eats the same Dolly in 2.81M tokens instead of 2.96M.
 LoRA beat full fine-tuning for the third time — same script as the 16k era.
