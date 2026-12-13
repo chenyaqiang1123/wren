@@ -23,15 +23,18 @@ from datasets import load_dataset
 from tokenizers import Tokenizer
 
 SEED = 1337
-OUT = "data"
+OUT = os.environ.get("SFT_OUT", "data")
+TOK_FILE = os.environ.get("TOK_FILE", "data/bpe_16k.json")
 
 def main():
-    tok = Tokenizer.from_file(f"{OUT}/bpe_16k.json")
-    # id=0 在词表中 decode 为 ''(隐形 token)——完美的 EOS: 独立 id、不可见、可训练。
-    # 不改词表(保持 vocab=16384 与基线/实验A/B1 可比), SFT 时给 id 0 的梯度教会模型"何时闭嘴"。
+    tok = Tokenizer.from_file(TOK_FILE)
+    # id=0 在 16k 词表中 decode 为 ''(隐形 token); 在字节级 32k 词表中是 '\x00'(NUL 字节,
+    # 显示同样不可见, 且模型照常收到梯度)。两者都是完美的 EOS: 独立 id、不可见、可训练。
+    # 不改词表(保持与预训练可比), SFT 时给 id 0 的梯度教会模型"何时闭嘴"。
     eos_id = 0
-    assert tok.decode([eos_id]) == "" and eos_id < tok.get_vocab_size()
-    print(f"EOS token id = {eos_id} (decode='{tok.decode([eos_id])}')")
+    assert tok.decode([eos_id]) in ("", "\x00") and eos_id < tok.get_vocab_size()
+    print(f"tokenizer: {TOK_FILE} (vocab {tok.get_vocab_size()})")
+    print(f"EOS token id = {eos_id} (decode={tok.decode([eos_id])!r})")
     ds = load_dataset("databricks/databricks-dolly-15k")["train"]
 
     # 过滤: 空 response / 空 instruction 的脏样本

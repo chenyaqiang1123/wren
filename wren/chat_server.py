@@ -6,7 +6,7 @@
 # API: POST /v1/chat/completions  {"messages":[{"role":"user","content":"..."}], "stream":true}
 #   stream=true → SSE: 每生成一个 token 推一个 "data: {...}" 块, 结尾 "data: [DONE]"
 #   与 OpenAI 协议同构 → 任何 OpenAI 客户端 (SDK/聊天 UI) 改个 base_url 就能用
-import json, re, sys, time
+import codecs, json, re, sys, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import mlx.core as mx
 import mlx.utils as mpu
@@ -129,6 +129,40 @@ class StreamDetok:
             del self.pend[:cut]
         return "".join(s + (" " if s != "\n" else "") for s in out)
 
+USE_BYTES = False   # __main__ 里按词表自动选: 32k 字节级 → bytes, 16k 旧词表 → wordfreq DP
+
+def _byte_inv():
+    """GPT-2 bytes_to_unicode 的逆表: 字符 → 原始字节。
+    可打印字节 (33-126, 161-172, 174-255) 是不动点; 其余 96 个字节映射到 U+0100+。
+    词表前 256 项用的是裸 chr(b), 所以表里查不到的控制字符直接取 ord()。"""
+    bs = list(range(0x21, 0x7F)) + list(range(0xA1, 0xAD)) + list(range(0xAE, 0x100))
+    cs = bs[:]
+    n = 0
+    for b in range(0x100):
+        if b not in bs:
+            bs.append(b); cs.append(0x100 + n); n += 1
+    return {chr(c): b for b, c in zip(bs, cs)}
+
+BYTE_INV = _byte_inv()
+
+def piece_to_bytes(tok, tid):
+    """token id → 它在原文中的真实字节 (无损, 不经 decoder 的 UTF-8 拼接)。
+    坑: tok.decoder.decode 会把被拆开的半个多字节字符吃成 U+FFFD —— 必须走逆表。"""
+    return bytes(BYTE_INV.get(c, ord(c)) for c in tok.id_to_token(tid))
+
+class ByteStreamDetok:
+    """字节级词表的流式 detok —— 旧词表 StreamDetok 的退役替身。
+    old vocab 的碎片是"半个词", 要靠词频 DP 拼词边界;
+    byte-level 的碎片是"半个 UTF-8 字符"(一个多字节字符被拆进相邻两个 token),
+    所以只需一个增量 UTF-8 解码器: 每步喂进该 token 的原始字节,
+    完整字符立即吐出, 半个字符留在解码器内部等下一口。无损、无词表、零调参。"""
+    def __init__(self):
+        self.dec = codecs.getincrementaldecoder("utf-8")()
+    def feed(self, raw: bytes) -> str:
+        return self.dec.decode(raw)
+    def flush(self) -> str:
+        return self.dec.decode(b"", final=True)
+
 def build_prompt(messages):
     # 把多轮对话序列化成训练时见过的模板; 结尾停在 "### Response:\n" 等模型续写
     s = ""
@@ -171,7 +205,7 @@ def _generate_stream_inner(prompt, max_new, temperature, top_k, seed):
     cur = mx.array([ids])
     logits = forward_kv(MODEL, cur, 0, cache)   # prefill
     seen = []
-    detok = StreamDetok()   # 每 token 单独 decode 会丢段界, 整段 decode 又逢碎片就插空格
+    detok = ByteStreamDetok() if USE_BYTES else StreamDetok()   # 见两类各自的文件头注释
     for i in range(max_new):      # → 碎片进 StreamDetok, 词典 DP 重建词边界 (见文件头)
         last = sample_logits(logits[0, -1], temperature, top_k, seen)
         key, sub = mx.random.split(key)
@@ -179,7 +213,8 @@ def _generate_stream_inner(prompt, max_new, temperature, top_k, seed):
         if nxt == 0:   # EOS: SFT 时模板尾部有 EOS, 模型学会了自己收尾 → finish_reason=stop 而非 length
             break
         seen.append(nxt)
-        for d in detok.feed(TOK.decode([nxt])):
+        raw = piece_to_bytes(TOK, nxt) if USE_BYTES else TOK.decode([nxt])
+        for d in detok.feed(raw):
             yield d
         cur = mx.array([[nxt]])
         logits = forward_kv(MODEL, cur, len(ids) + i, cache)
@@ -238,8 +273,10 @@ if __name__ == "__main__":
     CKPT = sys.argv[1] if len(sys.argv) > 1 else "ckpt_sft"
     PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 8012
     cfg = json.load(open(CKPT + "/config.json"))
-    TOK = Tokenizer.from_file("data/bpe_16k.json")
+    TOK = Tokenizer.from_file(sys.argv[3] if len(sys.argv) > 3 else os.environ.get("TOK_FILE", "data/bpe_16k.json"))
+    detok_mode = os.environ.get("DETOK", "auto")
+    USE_BYTES = (detok_mode == "bytes") if detok_mode in ("bytes", "wordfreq") else TOK.get_vocab_size(True) > 16384
     MODEL = MiniGPT(cfg["vocab_size"], cfg["n_embd"], cfg["n_head"], cfg["n_layer"], cfg["block_size"])
     MODEL.update(mpu.tree_unflatten(mx.load(CKPT + "/model.safetensors")))
-    print(f"serving {CKPT} on :{PORT}  (POST /v1/chat/completions)", flush=True)
+    print(f"serving {CKPT} on :{PORT}  tok={TOK.get_vocab_size(True)} detok={'bytes' if USE_BYTES else 'wordfreq'}  (POST /v1/chat/completions)", flush=True)
     HTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
