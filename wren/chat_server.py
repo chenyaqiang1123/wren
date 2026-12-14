@@ -302,7 +302,7 @@ if __name__ == "__main__":
     TOK = Tokenizer.from_file(sys.argv[3] if len(sys.argv) > 3 else os.environ.get("TOK_FILE", "data/bpe_16k.json"))
     detok_mode = os.environ.get("DETOK", "auto")
     USE_BYTES = (detok_mode == "bytes") if detok_mode in ("bytes", "wordfreq") else TOK.get_vocab_size(True) > 16384
-    MODEL = MiniGPT(cfg["vocab_size"], cfg["n_embd"], cfg["n_head"], cfg["n_layer"], cfg["block_size"])
+    MODEL = MiniGPT.from_cfg(cfg)
     MODEL.update(mpu.tree_unflatten(mx.load(CKPT + "/model.safetensors")))
     print(f"serving {CKPT} on :{PORT}  tok={TOK.get_vocab_size(True)} detok={'bytes' if USE_BYTES else 'wordfreq'}  (POST /v1/chat/completions)", flush=True)
     HTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

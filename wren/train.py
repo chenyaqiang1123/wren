@@ -52,6 +52,11 @@ def main():
     save_every = int(os.environ.get("SAVE_EVERY", 0))  # >0 时每 save_every 步存一次中间 ckpt (长训练防崩)
     weight_decay = 0.1
     seed = int(os.environ.get("SEED", 1337))
+    # 架构开关 (默认关 → 老 ckpt/老 config 完全兼容; 新 ckpt 写进 config.json, loader 用 from_cfg 重建)
+    qknorm = bool(int(os.environ.get("QKNORM", 0)))
+    swiglu = bool(int(os.environ.get("SWIGLU", 0)))
+    tied = bool(int(os.environ.get("TIED", 0)))
+    arch_flags = {k: v for k, v in (("qknorm", qknorm), ("swiglu", swiglu), ("tied", tied)) if v}
 
     os.makedirs(out_dir, exist_ok=True)
     tok = Tokenizer.from_file(tok_file)
@@ -106,9 +111,13 @@ def main():
     rng = mx.random.key(seed)
     rng_np = np.random.default_rng(seed)  # 偏移抽样用 numpy RNG: 语料 25 亿 token 超过 MLX int32 上限
 
-    model = MiniGPT(vocab, n_embd, n_head, n_layer, block_size)
+    model = MiniGPT(vocab, n_embd, n_head, n_layer, block_size,
+                    qknorm=qknorm, swiglu=swiglu, tied=tied)
     n_params = sum(v.size for k, v in mpu.tree_flatten(model.state))
-    print(f"模型参数: {n_params/1e6:.1f}M")
+    emb = vocab * n_embd * (1 if tied else 2)
+    print(f"模型参数: {n_params/1e6:.1f}M  "
+          f"(emb {'tied' if tied else 'untied'} 占 {100*emb/n_params:.0f}%)  "
+          f"qknorm={qknorm} swiglu={swiglu}")
 
     def loss_fn(model, x, y):
         logits = model(x)                       # (B,T,V)
@@ -189,13 +198,13 @@ def main():
                 os.makedirs(sub, exist_ok=True)
                 mx.save_safetensors(os.path.join(sub, "model.safetensors"), dict(mpu.tree_flatten(model.state)))
                 json.dump({"vocab_size": vocab, "n_embd": n_embd, "n_head": n_head,
-                           "n_layer": n_layer, "block_size": block_size, "step": step},
+                           "n_layer": n_layer, "block_size": block_size, "step": step, **arch_flags},
                           open(os.path.join(sub, "config.json"), "w"))
                 print(f"  [ckpt] 中间检查点已存: {sub}", flush=True)
 
     mx.save_safetensors(os.path.join(out_dir, "model.safetensors"), dict(mpu.tree_flatten(model.state)))
     json.dump({"vocab_size": vocab, "n_embd": n_embd, "n_head": n_head,
-               "n_layer": n_layer, "block_size": block_size},
+               "n_layer": n_layer, "block_size": block_size, **arch_flags},
               open(os.path.join(out_dir, "config.json"), "w"))
     print(f"完成, 用时 {(time.time()-t0)/60:.1f} 分钟, 权重已存到 {out_dir}/model.safetensors")
 

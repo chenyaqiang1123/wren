@@ -52,7 +52,7 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
     cfg = json.load(open(os.path.join(base_dir, "config.json")))
     tok = Tokenizer.from_file(tok_file)
-    model = MiniGPT(cfg["vocab_size"], cfg["n_embd"], cfg["n_head"], cfg["n_layer"], cfg["block_size"])
+    model = MiniGPT.from_cfg(cfg)
     flat = mx.load(os.path.join(base_dir, "model.safetensors"))
     model.update(mpu.tree_unflatten(flat))   # ① 热启动: 预训练权重灌进来
     n_params = sum(v.size for _, v in mpu.tree_flatten(model.state))

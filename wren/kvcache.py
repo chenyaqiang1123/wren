@@ -95,7 +95,7 @@ def main():
     tok_file = sys.argv[3] if len(sys.argv) > 3 else (
         "data/bpe_32k.json" if cfg["vocab_size"] > 16384 else "data/bpe_16k.json")
     tok = Tokenizer.from_file(tok_file)
-    model = MiniGPT(cfg["vocab_size"], cfg["n_embd"], cfg["n_head"], cfg["n_layer"], cfg["block_size"])
+    model = MiniGPT.from_cfg(cfg)
     model.update(mpu.tree_unflatten(mx.load(ckpt + "/model.safetensors")))
     prompt = "Once upon a time,"
 

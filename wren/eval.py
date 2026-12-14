@@ -15,7 +15,7 @@ from tokenizers import Tokenizer
 def load_model(ckpt_dir, tok_file):
     cfg = json.load(open(os.path.join(ckpt_dir, "config.json")))
     tok = Tokenizer.from_file(tok_file)
-    model = MiniGPT(cfg["vocab_size"], cfg["n_embd"], cfg["n_head"], cfg["n_layer"], cfg["block_size"])
+    model = MiniGPT.from_cfg(cfg)
     import mlx.utils as mpu
     flat = mx.load(os.path.join(ckpt_dir, "model.safetensors"))
     model.update(mpu.tree_unflatten(flat))

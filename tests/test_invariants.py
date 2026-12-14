@@ -219,3 +219,53 @@ def _write_tmp(text):
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(text)
     return p
+
+# ------------------------------------------------- ⑭ 新架构开关 tied/swiglu/qknorm (2026-12 上限系列)
+# 老 ckpt 必须继续加载/服务: from_cfg 无 flags → 默认老架构。
+
+def test_from_cfg_no_flags_is_old_arch():
+    from wren.minigpt import MiniGPT
+    mx.random.seed(3)
+    manual = MiniGPT(257, n_embd=32, n_head=4, n_layer=2, block_size=64)
+    cfg = {"vocab_size": 257, "n_embd": 32, "n_head": 4, "n_layer": 2, "block_size": 64}
+    rebuilt = MiniGPT.from_cfg(cfg)
+    rebuilt.update(mpu.tree_unflatten(dict(mpu.tree_flatten(manual.state))))
+    x = mx.array([list(range(1, 9))])
+    a = manual(x); b = rebuilt(x); mx.eval([a, b])
+    assert float(mx.abs(a - b).max()) == 0.0
+    keys = {k for k, _ in mpu.tree_flatten(rebuilt.state)}
+    assert "lm_head.weight" in keys, "老架构必须有独立 lm_head"
+
+def test_tied_drops_head_and_trains():
+    from wren.minigpt import MiniGPT
+    mx.random.seed(4)
+    m = MiniGPT(257, n_embd=32, n_head=4, n_layer=2, block_size=64, tied=True)
+    keys = {k for k, _ in mpu.tree_flatten(m.state)}
+    assert not any("lm_head" in k for k in keys)
+    import mlx.nn as nn, mlx.nn.utils as nn_utils
+    x = mx.random.randint(0, 257, (2, 16)); y = mx.random.randint(0, 257, (2, 16))
+    loss_fn = lambda model, x, y: nn.losses.cross_entropy(model(x), y, reduction="mean")
+    loss, grads = nn_utils.value_and_grad(m, loss_fn)(m.state, x, y)
+    mx.eval([g for _, g in mpu.tree_flatten(grads)])
+    # 绑定后输出头梯度必须回流进 tok_emb
+    g = grads["tok_emb"]["weight"]
+    assert g.shape == (257, 32) and float(mx.abs(g).max()) > 0
+
+def test_swiglu_flag_roundtrip_and_param_parity():
+    from wren.minigpt import MiniGPT
+    mx.random.seed(5)
+    kw = dict(qknorm=True, swiglu=True, tied=True)
+    m = MiniGPT(257, n_embd=32, n_head=4, n_layer=2, block_size=64, **kw)
+    x = mx.array([list(range(1, 9))])
+    o = m(x); mx.eval(o)
+    assert o.shape == (1, 8, 257) and float(mx.abs(o).max()) < 1e3  # 前向有限
+    flat = mpu.tree_flatten(m.state)
+    assert any(k.endswith("up.weight") for k, _ in flat), "swiglu 需要 up 门"
+    assert any("q_norm" in k for k, _ in flat)
+    assert any("k_norm" in k for k, _ in flat)
+    cfg = dict(vocab_size=257, n_embd=32, n_head=4, n_layer=2, block_size=64,
+               qknorm=1, swiglu=1, tied=1)
+    m2 = MiniGPT.from_cfg(cfg)
+    m2.update(mpu.tree_unflatten(dict(flat)))
+    o2 = m2(x); mx.eval(o2)
+    assert float(mx.abs(o2 - o).max()) == 0.0
