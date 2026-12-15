@@ -24,13 +24,15 @@ def val_ppl(model, tok, val_file, max_batches=32, block=512):
 
 **The cross-tokenizer trap**: different tokenizers have different loss
 units (tokens of different lengths)! The universal metric is
-**bits/byte = loss ÷ bytes_per_token**:
+**bits/byte = loss ÷ ln2 ÷ bytes_per_token** (loss is in nats; eval.py does
+the ln2 conversion — an earlier version of this table skipped it and reported
+nats/byte under the bits/byte label; ×1.4427 fixes the numbers, ranking unchanged):
 
 | Model | Val loss | bytes/tok | bits/byte |
 |---|---|---|---|
-| B1 old vocab, 287k steps | 3.039 | 4.048 | 0.751 |
-| B1 @ step 100k | 3.561 | 4.048 | 0.879 |
-| B1 @ step 50k | 3.694 | 4.048 | 0.913 |
+| B1 old vocab, 287k steps | 3.039 | 4.048 | 1.083 |
+| B1 @ step 100k | 3.561 | 4.048 | 1.268 |
+| B1 @ step 50k | 3.694 | 4.048 | 1.317 |
 
 This table is the control group for the retrain experiment in
 [08](08-byte-bpe.md).

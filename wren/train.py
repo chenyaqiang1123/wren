@@ -14,6 +14,20 @@ import mlx.utils as mpu
 from wren.minigpt import MiniGPT
 from tokenizers import Tokenizer
 
+def drop_frozen(grads):
+    """把名字为 inv_freq 的叶子从梯度树里剔掉 (递归进嵌套 dict)。
+    inv_freq 是 RoPE 的频率常数 10000^(-2i/d), 但它是普通属性 → tree_flatten 把它当
+    可训练叶子 → AdamW 对它的 weight_decay 会把它往 0 压 (实测 ckpt_sft32k 里从 1.0
+    被压到 0.498, 等于全模型 RoPE 频率整体 ×2, 位置编码悄悄坏掉)。
+    MLX 行为 (已实测): apply_gradients 容忍比 model.state 少的 key, 缺的叶子不动;
+    model.update 传子树也合法。所以只在 update 前过滤, 不动模型定义,
+    checkpoint 结构不变 (inv_freq 仍在树里, 只是永远拿到零梯度)。"""
+    if isinstance(grads, dict):
+        return {k: drop_frozen(v) for k, v in grads.items() if k != "inv_freq"}
+    if isinstance(grads, list):   # ModuleList 在树里是 list —— 第一版只处理 dict, inv_freq 漏网
+        return [drop_frozen(v) for v in grads]
+    return grads
+
 def get_lr(step, lr_peak, warmup, total, min_ratio=0.1):
     if step < warmup:
         return lr_peak * step / max(1, warmup)
@@ -38,6 +52,11 @@ def main():
     save_every = int(os.environ.get("SAVE_EVERY", 0))  # >0 时每 save_every 步存一次中间 ckpt (长训练防崩)
     weight_decay = 0.1
     seed = int(os.environ.get("SEED", 1337))
+    # 架构开关 (默认关 → 老 ckpt/老 config 完全兼容; 新 ckpt 写进 config.json, loader 用 from_cfg 重建)
+    qknorm = bool(int(os.environ.get("QKNORM", 0)))
+    swiglu = bool(int(os.environ.get("SWIGLU", 0)))
+    tied = bool(int(os.environ.get("TIED", 0)))
+    arch_flags = {k: v for k, v in (("qknorm", qknorm), ("swiglu", swiglu), ("tied", tied)) if v}
 
     os.makedirs(out_dir, exist_ok=True)
     tok = Tokenizer.from_file(tok_file)
@@ -84,14 +103,21 @@ def main():
     micro_batch = int(os.environ.get("MICRO_BATCH", 0)) or batch_tokens
     accum = max(1, batch_tokens // micro_batch)
     micro_seqs = max(1, micro_batch // seq_len)
-    if accum > 1:
-        print(f"梯度累积: micro_batch={micro_batch} ({micro_seqs}条序列) × {accum} = 有效 {batch_tokens} tokens/step", flush=True)
+    # 诚实打印: batch_seqs = 8192 // 513 = 15 (整除丢 7 tok), 每条序列实际贡献
+    # seq_len-1=512 个 token → 真·tokens/step = 条数 × 512, 不是名义 batch_tokens。
+    # 之前一律打印"8192", ExpD 实际是 15×512=7680 (审计抓出, 差 6.7%, 日志曲线全按名义值算)
+    eff_toks = micro_seqs * (seq_len - 1) * accum
+    print(f"每步数据量: {accum} × {micro_seqs}条 × {seq_len-1}tok = {eff_toks} tokens/step (名义 {batch_tokens})", flush=True)
     rng = mx.random.key(seed)
     rng_np = np.random.default_rng(seed)  # 偏移抽样用 numpy RNG: 语料 25 亿 token 超过 MLX int32 上限
 
-    model = MiniGPT(vocab, n_embd, n_head, n_layer, block_size)
+    model = MiniGPT(vocab, n_embd, n_head, n_layer, block_size,
+                    qknorm=qknorm, swiglu=swiglu, tied=tied)
     n_params = sum(v.size for k, v in mpu.tree_flatten(model.state))
-    print(f"模型参数: {n_params/1e6:.1f}M")
+    emb = vocab * n_embd * (1 if tied else 2)
+    print(f"模型参数: {n_params/1e6:.1f}M  "
+          f"(emb {'tied' if tied else 'untied'} 占 {100*emb/n_params:.0f}%)  "
+          f"qknorm={qknorm} swiglu={swiglu}")
 
     def loss_fn(model, x, y):
         logits = model(x)                       # (B,T,V)
@@ -152,12 +178,12 @@ def main():
         gn_val = float(mx.sqrt(sum(float(mx.sum(g * g)) for _, g in mpu.tree_flatten(grads))))
         if gn_val > 1.0:
             grads = mpu.tree_map(lambda g: g / gn_val if hasattr(g, "shape") else g, grads)
-        opt.update(model.state, grads)
+        opt.update(model.state, drop_frozen(grads))   # 冻结 RoPE inv_freq (见 drop_frozen 注释)
         mx.eval(model.state)
         if step % 50 == 0 or step == 1:
             lv = loss_sum / accum
             elapsed = time.time() - t0
-            toks_per_s = step * batch_tokens / max(elapsed, 1e-9)
+            toks_per_s = step * eff_toks / max(elapsed, 1e-9)   # 真·tokens/step, 不是名义值
             extra = ""
             if val_arr is not None and (step % val_every == 0 or step == 1):
                 vl = eval_loss()
@@ -172,13 +198,13 @@ def main():
                 os.makedirs(sub, exist_ok=True)
                 mx.save_safetensors(os.path.join(sub, "model.safetensors"), dict(mpu.tree_flatten(model.state)))
                 json.dump({"vocab_size": vocab, "n_embd": n_embd, "n_head": n_head,
-                           "n_layer": n_layer, "block_size": block_size, "step": step},
+                           "n_layer": n_layer, "block_size": block_size, "step": step, **arch_flags},
                           open(os.path.join(sub, "config.json"), "w"))
                 print(f"  [ckpt] 中间检查点已存: {sub}", flush=True)
 
     mx.save_safetensors(os.path.join(out_dir, "model.safetensors"), dict(mpu.tree_flatten(model.state)))
     json.dump({"vocab_size": vocab, "n_embd": n_embd, "n_head": n_head,
-               "n_layer": n_layer, "block_size": block_size},
+               "n_layer": n_layer, "block_size": block_size, **arch_flags},
               open(os.path.join(out_dir, "config.json"), "w"))
     print(f"完成, 用时 {(time.time()-t0)/60:.1f} 分钟, 权重已存到 {out_dir}/model.safetensors")
 

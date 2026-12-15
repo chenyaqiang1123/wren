@@ -95,26 +95,26 @@ New tokenizer = new language; the model must be retrained. Design:
 
 Val loss across different tokenizers is **not directly comparable**
 (tokens of different lengths). Universal unit: bits per byte =
-`loss ÷ bytes_per_token`.
+`loss ÷ ln2 ÷ bytes_per_token` (loss is in nats).
 
 B1's intermediate checkpoints, measured under the same protocol
 (eval.py, 32 batches):
 
 | Model | Steps | Val loss | bits/byte |
 |---|---|---|---|
-| B1 old vocab | 50k | 3.694 | 0.913 |
-| B1 old vocab | 100k | 3.561 | 0.879 |
-| B1 old vocab | 80k (interpolated) | ≈3.61 | 0.892 |
-| **ExpC new vocab** | **80k (final)** | **3.447** | **0.753** |
-| B1 old vocab | 287k (final) | 3.039 | 0.751 |
+| B1 old vocab | 50k | 3.694 | 1.317 |
+| B1 old vocab | 100k | 3.561 | 1.268 |
+| B1 old vocab | 80k (interpolated) | ≈3.61 | 1.287 |
+| **ExpC new vocab** | **80k (final)** | **3.447** | **1.086** |
+| B1 old vocab | 287k (final) | 3.039 | 1.083 |
 
 Two conclusions:
 
-1. **At the same 80k steps**: 0.892 → 0.753 bits/byte, **15.6% fewer
+1. **At the same 80k steps**: 1.287 → 1.086 bits/byte, **15.6% fewer
    bits per byte** — pure tokenizer win
 2. **At the same final quality**: ExpC with 80k steps (655M tokens)
-   matched B1's 287k steps (2.35B tokens) on bits/byte (0.753 vs
-   0.751) — **1/3.6 of the compute**
+   matched B1's 287k steps (2.35B tokens) on bits/byte (1.086 vs
+   1.083) — **1/3.6 of the compute**
 
 ```bash
 IDS_FILE=data/train.txt.ids32k N_LAYER=12 N_EMBD=768 N_HEAD=12 \

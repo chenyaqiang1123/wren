@@ -147,8 +147,18 @@ BYTE_INV = _byte_inv()
 
 def piece_to_bytes(tok, tid):
     """token id → 它在原文中的真实字节 (无损, 不经 decoder 的 UTF-8 拼接)。
-    坑: tok.decoder.decode 会把被拆开的半个多字节字符吃成 U+FFFD —— 必须走逆表。"""
-    return bytes(BYTE_INV.get(c, ord(c)) for c in tok.id_to_token(tid))
+    坑: tok.decoder.decode 会把被拆开的半个多字节字符吃成 U+FFFD —— 必须走逆表。
+    BYTE_INV 只收 <256 的字符; 若模型采样出词表外碎片带 ord>255 的字符, 之前
+    ord(c) 直接进 bytes() 会抛 ValueError → 500。现在显式截断报错更安全: 跳过该字符。"""
+    out = bytearray()
+    for c in tok.id_to_token(tid):
+        b = BYTE_INV.get(c)
+        if b is not None:
+            out.append(b)
+        elif ord(c) < 256:
+            out.append(ord(c))     # 前 256 项裸 chr(b) 的控制字符
+        # 其余 (模型幻觉出的词表外字符) 跳过, 不再炸请求
+    return bytes(out)
 
 class ByteStreamDetok:
     """字节级词表的流式 detok —— 旧词表 StreamDetok 的退役替身。
@@ -157,9 +167,15 @@ class ByteStreamDetok:
     所以只需一个增量 UTF-8 解码器: 每步喂进该 token 的原始字节,
     完整字符立即吐出, 半个字符留在解码器内部等下一口。无损、无词表、零调参。"""
     def __init__(self):
-        self.dec = codecs.getincrementaldecoder("utf-8")()
-    def feed(self, raw: bytes) -> str:
-        return self.dec.decode(raw)
+        # errors="replace": 模型偶发吐出非法 UTF-8 字节序列时解码器抛 UnicodeDecodeError
+        # → 整个请求 500。replace 让坏字节落成一个 U+FFFD, 其余照常流出去
+        self.dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    def feed(self, raw: bytes):
+        # 返回 list 而不是 str: 与 StreamDetok.feed 同构, 消费端 `for d in feed(...)`
+        # 对两类 detok 一致。之前返回 str → 消费端逐"字符"迭代, 一个多字符碎片
+        # 被拆成一帧一帧的 SSE, tok/s 数的是字符不是 token
+        s = self.dec.decode(raw)
+        return [s] if s else []
     def flush(self) -> str:
         return self.dec.decode(b"", final=True)
 
@@ -189,15 +205,19 @@ def sample_logits(last, temperature, top_k, prev_ids=None, rep=1.15):
         last = mx.where(last < thr, mx.finfo(last.dtype).min, last)
     return last
 
-def generate_stream(prompt, max_new=256, temperature=0.7, top_k=40, seed=0):
-    """生成器: 每步 yield 一个 token 的文本增量 —— SSE 流式的地基"""
+def generate_stream(prompt, max_new=256, temperature=0.7, top_k=40, seed=0, stats=None):
+    """生成器: 每步 yield 一个 token 的文本增量 —— SSE 流式的地基
+    stats: 传一个 dict 进来, 生成结束 (或提前 EOS) 后写入 {"tokens": 实际 token 数} ——
+    yield 的是文本碎片, 调用方数碎片只能数出"字符", tok/s 和 finish_reason 都要真 token 数"""
     # 坑: ThreadingHTTPServer 的工作线程里 MLX stream 绑定会炸 ("no Stream in current thread")
     #   → 生产教训: 别跟线程模型较劲, 让 MLX 计算留在主线程 (单线程 HTTPServer);
     #   真·生产用 fastapi+uvicorn / async 服务, 但底层算子调用路径完全一样
-    yield from _generate_stream_inner(prompt, max_new, temperature, top_k, seed)
+    yield from _generate_stream_inner(prompt, max_new, temperature, top_k, seed, stats)
 
-def _generate_stream_inner(prompt, max_new, temperature, top_k, seed):
+def _generate_stream_inner(prompt, max_new, temperature, top_k, seed, stats=None):
     ids = TOK.encode(prompt).ids
+    if stats is not None:
+        stats["prompt"] = len(ids)   # usage.prompt_tokens 之前写死 0
     if len(ids) > cfg["block_size"]:  # 训练上下文 512; 截尾保留最近内容, RoPE 外推本来就衰减
         ids = ids[-cfg["block_size"]:]
     key = mx.random.key(seed)
@@ -221,6 +241,8 @@ def _generate_stream_inner(prompt, max_new, temperature, top_k, seed):
     tail = detok.flush()   # 剩余碎片 (不足 JOIN_K+1) 全部切完
     if tail:
         yield tail
+    if stats is not None:
+        stats["tokens"] = len(seen)   # EOS 提前 break 时就是真实产出数
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -246,14 +268,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
             self.end_headers()
-            t0 = time.time(); ntok = 0
-            for chunk in generate_stream(prompt, max_new=max_new, temperature=temp):
-                ntok += 1
+            t0 = time.time(); stats = {}
+            for chunk in generate_stream(prompt, max_new=max_new, temperature=temp, stats=stats):
                 delta = {"id": "chatcmpl-minigpt", "object": "chat.completion.chunk", "model": "minigpt-sft", "created": int(time.time()), "choices": [{"index": 0, "delta": {"content": chunk}, "finish_reason": None}]}
                 self.wfile.write(f"data: {json.dumps(delta, ensure_ascii=False)}\n\n".encode())
                 self.wfile.flush()
             # OpenAI 协议: [DONE] 之前必须有最后一个带 finish_reason 的 chunk, 否则客户端报
             # "Stream ended without finish_reason" (dsh/pi-ai 严格要求)
+            # finish_reason 按真 token 数判: 之前数的是 SSE 帧 (≈字符), 中文一字一帧
+            # 轻松超 max_new → 正常说完也被标 "length"
+            ntok = stats.get("tokens", max_new)
             final = {"id": "chatcmpl-minigpt", "object": "chat.completion.chunk", "model": "minigpt-sft",
                      "created": int(time.time()),
                      "choices": [{"index": 0, "delta": {}, "finish_reason": "stop" if ntok < max_new else "length"}]}
@@ -261,10 +285,12 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"data: [DONE]\n\n"); self.wfile.flush()
             sys.stderr.write(f"[stream] {ntok} tokens in {time.time()-t0:.1f}s = {ntok/(time.time()-t0):.0f} tok/s\n")
         else:
-            chunks = list(generate_stream(prompt, max_new=max_new, temperature=temp))
-            text = "".join(chunks); ntok = len(chunks)
+            stats = {}
+            chunks = list(generate_stream(prompt, max_new=max_new, temperature=temp, stats=stats))
+            text = "".join(chunks); ntok = stats.get("tokens", max_new)
             resp = {"id": "chatcmpl-minigpt", "object": "chat.completion", "model": "minigpt-sft", "created": int(time.time()), "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop" if ntok < max_new else "length"}],
-                    "usage": {"prompt_tokens": 0, "completion_tokens": len(text), "total_tokens": len(text)}}
+                    "usage": {"prompt_tokens": stats.get("prompt", 0), "completion_tokens": ntok,
+                              "total_tokens": stats.get("prompt", 0) + ntok}}  # 之前 prompt 写死 0, completion 数的是 len(text) 字符数
             body = json.dumps(resp, ensure_ascii=False).encode()
             self.send_response(200); self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
@@ -276,7 +302,7 @@ if __name__ == "__main__":
     TOK = Tokenizer.from_file(sys.argv[3] if len(sys.argv) > 3 else os.environ.get("TOK_FILE", "data/bpe_16k.json"))
     detok_mode = os.environ.get("DETOK", "auto")
     USE_BYTES = (detok_mode == "bytes") if detok_mode in ("bytes", "wordfreq") else TOK.get_vocab_size(True) > 16384
-    MODEL = MiniGPT(cfg["vocab_size"], cfg["n_embd"], cfg["n_head"], cfg["n_layer"], cfg["block_size"])
+    MODEL = MiniGPT.from_cfg(cfg)
     MODEL.update(mpu.tree_unflatten(mx.load(CKPT + "/model.safetensors")))
     print(f"serving {CKPT} on :{PORT}  tok={TOK.get_vocab_size(True)} detok={'bytes' if USE_BYTES else 'wordfreq'}  (POST /v1/chat/completions)", flush=True)
     HTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
