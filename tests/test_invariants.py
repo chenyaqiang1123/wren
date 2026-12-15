@@ -58,6 +58,36 @@ def test_forward_kv_prefill_logits_match():
     mx.eval(full, pre)
     assert float(mx.max(mx.abs(full - pre))) < 2e-4
 
+# ---------------------------------------------------------------- ①b tied 模型走 forward_kv
+# 2026-12: chat server 部署 ckpt_sftE (tied=true → lm_head=None) 后每个请求都炸
+#   TypeError: 'NoneType' object is not callable  (kvcache.py forward_kv 直调 lm_head)
+# 上面的 tiny_model 全是 tied=False, 16 个测试没盖住这条路。锁死:
+# tied 模型 forward_kv 与整序列前向逐位一致, 且 head() 对 tied/untied 都正确。
+def test_forward_kv_tied_matches_full_forward():
+    from wren.kvcache import forward_kv
+    from wren.minigpt import MiniGPT
+    mx.random.seed(7)
+    model = MiniGPT(257, n_embd=32, n_head=4, n_layer=2, block_size=64, tied=True)
+    assert model.lm_head is None and model.tied          # 构造方式与 ckpt_sftE 一致
+    ids = list(range(1, 21))
+    x = mx.array([ids])
+    full = model(x)
+    cache = [None] * len(model.blocks)
+    pre = forward_kv(model, x[:, :12], 0, cache)   # prefill 12 个
+    got = [pre[0, i] for i in range(12)]
+    for j, t in enumerate(ids[12:]):               # 再逐 token 解码 8 个
+        got.append(forward_kv(model, mx.array([[t]]), 12 + j, cache)[0, -1])
+    assert len(got) == 20
+    for i in range(20):
+        a, b = full[0, i], got[i]
+        tol = 1e-4 if i < 12 else 2e-2
+        mx.eval(a, b)
+        assert float(mx.max(mx.abs(a - b))) < tol, f"token {i} mismatch"
+    # 权重就是共享那份: head 输出必须等于 x @ tok_emb.weight.T (tied 语义本身)
+    h = model.ln_f(mx.zeros((1, 3, 32)))
+    mx.eval(h)
+    assert float(mx.max(mx.abs(model.head(h) - h @ model.tok_emb.weight.T))) < 1e-6
+
 # ---------------------------------------------------------------- ② generate_kv 返回完整序列
 # 旧代码 cur 每步被重置为 1 token, 最后只返回 prompt 尾部 2 个 token。
 def test_generate_kv_returns_full_sequence():

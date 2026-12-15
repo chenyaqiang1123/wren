@@ -56,7 +56,7 @@ def forward_kv(model, x, pos0, cache):
         y = mx.transpose(y, (0, 2, 1, 3)).reshape(B, T, C)
         x = x + blk.attn.proj(y)
         x = x + blk.mlp(blk.ln2(x))
-    return model.lm_head(model.ln_f(x))
+    return model.head(model.ln_f(x))   # head() 处理 tied (lm_head=None → 复用 tok_emb)
 
 def generate_kv(model, tok, prompt, max_new=200, temperature=0.8, top_k=40, seed=0,
                 progress=None):

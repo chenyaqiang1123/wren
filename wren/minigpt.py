@@ -114,14 +114,19 @@ class MiniGPT(nn.Module):
         self.ln_f = RMSNorm(n_embd)
         self.tied = tied
         self.lm_head = None if tied else nn.Linear(n_embd, vocab_size, bias=False)  # 投回词表=每个token的分数
+    def head(self, x):
+        # 输出头 (ln_f 之后的 hidden → logits)。tied 时 lm_head 是 None,
+        # 复用输入 embedding: x @ tok_emb.weight.T。__call__ 与 kvcache.forward_kv
+        # 必须走同一份 —— 2026-12 部署 chat server 时 forward_kv 直接调
+        # model.lm_head(...), tied ckpt (sftE/expE) 上 NoneType 不可调用。
+        return x @ self.tok_emb.weight.T if self.tied else self.lm_head(x)
     def __call__(self, idx):
         # idx: (B, T) 整数 token → logits: (B, T, vocab_size)
         x = self.tok_emb(idx)
         for blk in self.blocks:
             x = blk(x)
         x = self.ln_f(x)
-        # 输出头复用输入 embedding: logits = x @ tok_emb.weight.T (W 形状 (vocab, n_embd))
-        return x @ self.tok_emb.weight.T if self.tied else self.lm_head(x)
+        return self.head(x)
     @classmethod
     def from_cfg(cls, cfg):
         # 统一构造入口: 所有 loader 走这里。老 config 没有 qknorm/swiglu/tied 键
